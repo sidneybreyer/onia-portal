@@ -42,7 +42,7 @@ node scripts/desafio-github.js criar ORGANIZACAO ORGANIZACAO/MODELO desafio-gith
 node scripts/desafio-github.js travar ORGANIZACAO desafio-github.tsv
 ```
 
-A lista `desafio-github.tsv` sai de **Gestão > Desafio**, e o `repos.txt` é colado em "Cadastrar repositórios". `--simular` mostra o que seria feito sem alterar nada. `travar` arquiva os repositórios no encerramento; o botão de finalizar do portal trava sozinho na hora definida.
+A lista `desafio-github.tsv` sai de **Gestão > Desafio**, e o `repos.txt` é colado em "Cadastrar repositórios". `--simular` mostra o que seria feito sem alterar nada. `travar` arquiva os repositórios no encerramento; o botão Enviar entrega do portal trava sozinho na hora definida.
 
 ## Railway
 

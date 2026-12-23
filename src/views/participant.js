@@ -413,7 +413,7 @@ function myDataPage({ p, msg, error }) {
 
 // ---------- Desafio de dezembro ----------
 
-// Lista de verificação final do enunciado (capítulo 6). Todos os itens são obrigatórios para finalizar.
+// Lista de verificação final do enunciado (capítulo 6). Todos os itens são obrigatórios para enviar.
 const CHECKLIST = [
   html`<code>PROBLEM_BRIEF.md</code> está preenchido com as minhas palavras: por que escolhi este problema primeiro, 1 ou 2 informações que ainda faltam do cliente, pelo menos 2 itens fora do escopo e os sinais de sucesso.`,
   html`<code>DECISION_LOG.md</code> tem pelo menos 3 registros em ordem cronológica, com data e hora, só com fatos e sem autoelogio, e a seção final sobre o que a Dona Lúcia e o Carlos já podem usar amanhã e o que ainda não.`,
@@ -434,7 +434,7 @@ function windowText(win) {
 }
 
 const CHALLENGE_MESSAGES = {
-  finalizado: { type: 'ok', text: 'Entrega finalizada. Até o encerramento, você ainda pode atualizar o repositório e finalizar de novo.' },
+  finalizado: { type: 'ok', text: 'Entrega enviada. Até o encerramento, você ainda pode atualizar o repositório e enviar de novo.' },
   fechado: { type: 'warn', text: 'O desafio não está aberto agora, por isso a entrega não foi registrada.' },
   sem_repo: { type: 'warn', text: 'Seu repositório ainda não foi cadastrado. Fale com a equipe.' },
   github: { type: 'ok', text: 'Usuário do GitHub salvo. A equipe cria o seu repositório e manda o convite para a sua conta do GitHub.' },
@@ -459,9 +459,9 @@ function challengePage({ p, settings, win, sub, msg, error, form, githubError, g
 
   <div class="status-card">
     <h2>${{ sem_data: 'Datas a definir', antes: 'Ainda não abriu', aberto: 'Aberto', encerrado: 'Encerrado' }[win.state]}
-      ${sub && sub.submitted_at ? html` <span class="pill ok">Entrega finalizada</span>` : ''}</h2>
-    <p class="muted">${windowText(win)}${open ? ' Envie os arquivos ao repositório pelo menos 30 minutos antes: no encerramento, o repositório e o botão de finalizar travam sozinhos.' : ''}</p>
-    ${sub && sub.submitted_at ? html`<p class="small">Última finalização em ${brDateTime(sub.submitted_at)}.</p>` : ''}
+      ${sub && sub.submitted_at ? html` <span class="pill ok">Entrega enviada</span>` : ''}</h2>
+    <p class="muted">${windowText(win)}${open ? ' Envie os arquivos ao repositório pelo menos 30 minutos antes: no encerramento, o repositório e o botão Enviar entrega travam sozinhos.' : ''}</p>
+    ${sub && sub.submitted_at ? html`<p class="small">Último envio em ${brDateTime(sub.submitted_at)}.</p>` : ''}
     ${settings.challenge_packet_url ? html`<a class="btn secondary" href="${settings.challenge_packet_url}" target="_blank" rel="noopener">Abrir o enunciado</a>
       <p class="small muted" style="margin-top:.6rem">O enunciado é a única referência oficial do desafio.</p>` : ''}
   </div>
@@ -519,10 +519,10 @@ git push origin main</pre>
   </section>
 
   <section>
-    <h2>Finalizar a entrega</h2>
-    <p class="muted">Enviar os arquivos ao GitHub não basta: a entrega só conta depois que você finaliza aqui, antes do encerramento.</p>
+    <h2>Enviar a entrega</h2>
+    <p class="muted">Colocar os arquivos no GitHub não basta: a entrega só conta depois que você clica em <strong>Enviar entrega</strong>, aqui, antes do encerramento.</p>
     ${error ? html`<div class="notice error" role="alert"><p>${error}</p></div>` : ''}
-    ${!open ? html`<div class="notice warn"><p>${win.state === 'encerrado' ? 'O desafio foi encerrado. A página fica só para consulta.' : 'O botão de finalizar libera quando o desafio abrir.'}</p></div>` : ''}
+    ${!open ? html`<div class="notice warn"><p>${win.state === 'encerrado' ? 'O desafio foi encerrado. A página fica só para consulta.' : 'O botão Enviar entrega libera quando o desafio abrir.'}</p></div>` : ''}
     <form method="post" action="/desafio" novalidate>
       <div class="field">
         <label for="live_url">Link do app no ar <span class="req">(opcional)</span></label>
@@ -530,13 +530,13 @@ git push origin main</pre>
         <input id="live_url" name="live_url" type="url" inputmode="url" maxlength="500" placeholder="https://" value="${live}" aria-describedby="live-help" ${dis}>
       </div>
       <fieldset class="field">
-        <legend>Antes de finalizar, confirme cada item</legend>
+        <legend>Antes de enviar, confirme cada item</legend>
         <div class="choices">
           ${CHECKLIST.map((item, i) => html`<label class="choice"><input type="checkbox" name="c${i}" value="1" ${checked(i) ? raw('checked') : ''} ${dis}> <span>${item}</span></label>`)}
         </div>
       </fieldset>
-      <button class="btn" type="submit" ${dis}>${sub && sub.submitted_at ? 'Finalizar de novo' : 'Finalizar entrega'}</button>
-      ${open ? html`<p class="small muted" style="margin-top:.6rem">Até o encerramento, você pode atualizar o repositório e finalizar de novo. Vale a última finalização.</p>` : ''}
+      <button class="btn" type="submit" ${dis}>${sub && sub.submitted_at ? 'Enviar de novo' : 'Enviar entrega'}</button>
+      ${open ? html`<p class="small muted" style="margin-top:.6rem">Até o encerramento, você pode atualizar o repositório e enviar de novo. Vale o último envio.</p>` : ''}
     </form>
   </section>
 

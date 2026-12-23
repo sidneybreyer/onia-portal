@@ -28,7 +28,7 @@ const EVENT_LABEL = {
   criado: 'Adicionado manualmente',
   desafio_github: 'Informou o usuário do GitHub',
   desafio_repositorio: 'Repositório do desafio cadastrado',
-  desafio_finalizado: 'Finalizou a entrega do desafio de dezembro',
+  desafio_finalizado: 'Enviou a entrega do desafio de dezembro',
 };
 
 function medalClass(prize) {
@@ -435,7 +435,7 @@ const SETTINGS_FIELDS = [
   ['retention', 'Prazo de retenção dos dados', 'Ex.: 2 anos após o fim do programa.', 'text'],
   ['privacy_contact', 'Contato de privacidade', 'Para pedidos de acesso, correção ou exclusão.', 'text'],
   ['challenge_open_at', 'Desafio de dezembro: abertura', 'Data e hora de Brasília. Antes disso, a página do desafio fica só para leitura.', 'datetime-local'],
-  ['challenge_close_at', 'Desafio de dezembro: encerramento', 'Data e hora de Brasília. A partir daí, o botão de finalizar trava. O repositório no GitHub precisa ser travado à parte.', 'datetime-local'],
+  ['challenge_close_at', 'Desafio de dezembro: encerramento', 'Data e hora de Brasília. A partir daí, o botão Enviar entrega trava. O repositório no GitHub precisa ser travado à parte.', 'datetime-local'],
   ['challenge_packet_url', 'Desafio de dezembro: link do enunciado', 'O PDF oficial em português, aberto a quem tiver o link. Aparece na página do desafio.', 'url'],
 ];
 
@@ -450,7 +450,7 @@ function challengeAdminPage({ admin, rows, settings, win, result }) {
     body: adminShell(admin, 'desafio', html`
   <div class="page-head"><div><h1>Desafio de dezembro</h1>
     <p class="muted" style="margin:0">${windowText(win)} <a href="/gestao/configuracoes">Alterar datas</a></p></div></div>
-  ${win.state === 'sem_data' ? html`<div class="notice warn"><p>Defina a abertura e o encerramento nas <a href="/gestao/configuracoes">Configurações</a>. Sem as duas datas, ninguém consegue finalizar.</p></div>` : ''}
+  ${win.state === 'sem_data' ? html`<div class="notice warn"><p>Defina a abertura e o encerramento nas <a href="/gestao/configuracoes">Configurações</a>. Sem as duas datas, ninguém consegue enviar a entrega.</p></div>` : ''}
   ${settings.challenge_packet_url ? '' : html`<div class="notice warn"><p>O link do enunciado ainda não está nas <a href="/gestao/configuracoes">Configurações</a>.</p></div>`}
   ${result ? html`<div class="notice ${result.errors.length ? 'warn' : 'ok'}" role="status"><p>${result.ok} ${result.ok === 1 ? 'repositório cadastrado' : 'repositórios cadastrados'}.${result.errors.length ? ` ${result.errors.length} ${result.errors.length === 1 ? 'linha não foi aceita' : 'linhas não foram aceitas'}:` : ''}</p>
     ${result.errors.length ? html`<ul style="margin:.4rem 0 0;padding-left:1.2rem">${result.errors.map(e => html`<li>${e}</li>`)}</ul>` : ''}</div>` : ''}
@@ -458,7 +458,7 @@ function challengeAdminPage({ admin, rows, settings, win, result }) {
     <div class="stat"><b>${rows.length}</b><span>participantes ativos</span></div>
     <div class="stat"><b>${withGithub}</b><span>informaram o GitHub</span></div>
     <div class="stat"><b>${withRepo}</b><span>com repositório</span></div>
-    <div class="stat"><b>${done}</b><span>finalizaram</span></div>
+    <div class="stat"><b>${done}</b><span>enviaram a entrega</span></div>
     <div class="stat"><b>${withLive}</b><span>com app no ar</span></div>
   </div>
   <details class="inline"><summary>Criar os repositórios no GitHub</summary>
@@ -482,13 +482,13 @@ function challengeAdminPage({ admin, rows, settings, win, result }) {
     </form>
   </details>
   <div class="table-wrap" style="margin-top:1rem"><table class="data">
-    <thead><tr><th>Participante</th><th>GitHub</th><th>Repositório</th><th>App no ar</th><th>Finalizou em</th></tr></thead>
+    <thead><tr><th>Participante</th><th>GitHub</th><th>Repositório</th><th>App no ar</th><th>Enviou em</th></tr></thead>
     <tbody>${rows.map(r => html`<tr>
       <td><a class="name" href="/gestao/p/${r.id}">${r.name}</a><br><span class="muted small">${r.email}</span></td>
       <td>${r.github_user ? html`<a href="https://github.com/${r.github_user}" target="_blank" rel="noopener">${r.github_user}</a>` : html`<span class="muted">—</span>`}</td>
       <td>${r.repo_url ? ext(r.repo_url) : html`<span class="muted">Sem repositório</span>`}</td>
       <td>${r.live_url ? ext(r.live_url) : html`<span class="muted">—</span>`}</td>
-      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : html`<span class="pill">Não finalizou</span>`}</td>
+      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : html`<span class="pill">Não enviou</span>`}</td>
     </tr>`)}</tbody>
   </table></div>`),
   });

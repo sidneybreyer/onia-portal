@@ -420,7 +420,7 @@ app.post('/desafio', requireParticipant(), wrap(async (req, res) => {
   const live = U.cleanHttps(req.body.live_url);
   const err = e => res.status(400).send(PV.challengePage({ p, settings, win, sub, error: e, form: { live: String(req.body.live_url || ''), checked } }));
   if (live === null) return err('O link do app no ar não parece válido. Use o endereço completo que começa com https://, como https://seu-usuario.github.io/seu-app.');
-  if (checked.includes(false)) return err('Confirme todos os itens da lista antes de finalizar.');
+  if (checked.includes(false)) return err('Confirme todos os itens da lista antes de enviar.');
   await db.q('UPDATE challenge_submissions SET live_url=$3, submitted_at=now(), updated_at=now() WHERE participant_id=$1 AND challenge=$2', [p.id, CHALLENGE, live || null]);
   await logEvent(p.id, 'desafio_finalizado', 'participante', live ? { texto: live } : {});
   res.redirect('/desafio?msg=finalizado');
