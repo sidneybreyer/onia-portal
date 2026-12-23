@@ -106,6 +106,16 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS challenge_submissions (
+  participant_id INT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+  challenge TEXT NOT NULL,
+  github_user TEXT,
+  repo_url TEXT,
+  live_url TEXT,
+  submitted_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (participant_id, challenge)
+);
 CREATE TABLE IF NOT EXISTS audit (
   id SERIAL PRIMARY KEY,
   admin_email TEXT NOT NULL,

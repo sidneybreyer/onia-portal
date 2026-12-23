@@ -45,6 +45,7 @@ function participantShell(p, current, content) {
   <a class="brand" href="/inicio">${MARK}<span>${NAME}</span></a>
   <nav aria-label="Principal">
     ${link('/inicio', 'Início', 'inicio')}
+    ${link('/desafio', 'Desafio', 'desafio')}
     ${link('/meus-dados', 'Meus dados', 'dados')}
     <form method="post" action="/sair"><button class="btn quiet small" type="submit">Sair</button></form>
   </nav>
@@ -59,6 +60,7 @@ function adminShell(admin, current, content) {
   <nav aria-label="Gestão">
     ${link('/gestao', 'Painel', 'painel')}
     ${link('/gestao/participantes', 'Participantes', 'lista')}
+    ${link('/gestao/desafio', 'Desafio', 'desafio')}
     ${link('/gestao/whatsapp', 'WhatsApp', 'whatsapp')}
     ${link('/gestao/configuracoes', 'Configurações', 'config')}
     <form method="post" action="/gestao/sair"><button class="btn quiet small" type="submit">Sair</button></form>

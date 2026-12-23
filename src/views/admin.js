@@ -3,6 +3,7 @@ const { html, raw } = require('../html');
 const { page, adminShell, notice, MARK } = require('./layout');
 const F = require('../form');
 const { NAME } = require('../brand');
+const { windowText } = require('./participant');
 const { UFS, formatPhone, brDate, brDateTime, isoDate, ageOn } = require('../util');
 
 const STAGES = ['Importado', 'Acessou o portal', 'Formulário enviado', 'Conversa agendada', 'Conversa feita', 'Encaminhado'];
@@ -25,6 +26,9 @@ const EVENT_LABEL = {
   desativado: 'Participante desativado',
   reativado: 'Participante reativado',
   criado: 'Adicionado manualmente',
+  desafio_github: 'Informou o usuário do GitHub',
+  desafio_repositorio: 'Repositório do desafio cadastrado',
+  desafio_finalizado: 'Finalizou a entrega do desafio de dezembro',
 };
 
 function medalClass(prize) {
@@ -430,7 +434,65 @@ const SETTINGS_FIELDS = [
   ['org_name', 'Organização responsável', 'Aparece no aviso de privacidade.', 'text'],
   ['retention', 'Prazo de retenção dos dados', 'Ex.: 2 anos após o fim do programa.', 'text'],
   ['privacy_contact', 'Contato de privacidade', 'Para pedidos de acesso, correção ou exclusão.', 'text'],
+  ['challenge_open_at', 'Desafio de dezembro: abertura', 'Data e hora de Brasília. Antes disso, a página do desafio fica só para leitura.', 'datetime-local'],
+  ['challenge_close_at', 'Desafio de dezembro: encerramento', 'Data e hora de Brasília. A partir daí, o botão de finalizar trava. O repositório no GitHub precisa ser travado à parte.', 'datetime-local'],
+  ['challenge_packet_url', 'Desafio de dezembro: link do enunciado', 'O PDF oficial em português, aberto a quem tiver o link. Aparece na página do desafio.', 'url'],
 ];
+
+function challengeAdminPage({ admin, rows, settings, win, result }) {
+  const withGithub = rows.filter(r => r.github_user).length;
+  const withRepo = rows.filter(r => r.repo_url).length;
+  const done = rows.filter(r => r.submitted_at).length;
+  const withLive = rows.filter(r => r.submitted_at && r.live_url).length;
+  const ext = url => html`<a class="repo-link" href="${url}" target="_blank" rel="noopener">${url.replace(/^https:\/\/(github\.com\/)?/, '')}</a>`;
+  return page({
+    title: 'Desafio de dezembro',
+    body: adminShell(admin, 'desafio', html`
+  <div class="page-head"><div><h1>Desafio de dezembro</h1>
+    <p class="muted" style="margin:0">${windowText(win)} <a href="/gestao/configuracoes">Alterar datas</a></p></div></div>
+  ${win.state === 'sem_data' ? html`<div class="notice warn"><p>Defina a abertura e o encerramento nas <a href="/gestao/configuracoes">Configurações</a>. Sem as duas datas, ninguém consegue finalizar.</p></div>` : ''}
+  ${settings.challenge_packet_url ? '' : html`<div class="notice warn"><p>O link do enunciado ainda não está nas <a href="/gestao/configuracoes">Configurações</a>.</p></div>`}
+  ${result ? html`<div class="notice ${result.errors.length ? 'warn' : 'ok'}" role="status"><p>${result.ok} ${result.ok === 1 ? 'repositório cadastrado' : 'repositórios cadastrados'}.${result.errors.length ? ` ${result.errors.length} ${result.errors.length === 1 ? 'linha não foi aceita' : 'linhas não foram aceitas'}:` : ''}</p>
+    ${result.errors.length ? html`<ul style="margin:.4rem 0 0;padding-left:1.2rem">${result.errors.map(e => html`<li>${e}</li>`)}</ul>` : ''}</div>` : ''}
+  <div class="stats">
+    <div class="stat"><b>${rows.length}</b><span>participantes ativos</span></div>
+    <div class="stat"><b>${withGithub}</b><span>informaram o GitHub</span></div>
+    <div class="stat"><b>${withRepo}</b><span>com repositório</span></div>
+    <div class="stat"><b>${done}</b><span>finalizaram</span></div>
+    <div class="stat"><b>${withLive}</b><span>com app no ar</span></div>
+  </div>
+  <details class="inline"><summary>Criar os repositórios no GitHub</summary>
+    <div style="max-width:760px">
+      <p class="small">Os repositórios são criados por um script, num computador da equipe, a partir de um repositório-modelo da organização. Cada um recebe um código (<code>dez-2026-001</code>), nunca o nome do aluno. O portal não guarda nenhuma chave do GitHub.</p>
+      <ol class="small">
+        <li><a href="/gestao/desafio/github.tsv">Baixe a lista de usuários do GitHub</a> (${withGithub} ${withGithub === 1 ? 'participante' : 'participantes'}).</li>
+        <li>Na pasta do portal, rode <code>node scripts/desafio-github.js criar ORGANIZACAO ORGANIZACAO/MODELO desafio-github.tsv &gt; repos.txt</code>. Pode rodar de novo quando chegarem novos usuários: quem já tem repositório só recebe o convite outra vez.</li>
+        <li>Cole o conteúdo de <code>repos.txt</code> em “Cadastrar repositórios”, abaixo.</li>
+        <li>No encerramento, rode <code>node scripts/desafio-github.js travar ORGANIZACAO desafio-github.tsv</code>. Os repositórios ficam arquivados, só para leitura.</li>
+      </ol>
+      <p class="small muted">Acrescente <code>--simular</code> para ver o que seria feito sem mudar nada no GitHub.</p>
+    </div>
+  </details>
+  <details class="inline" ${withRepo === 0 || (result && result.errors.length) ? raw('open') : ''}><summary>Cadastrar repositórios</summary>
+    <form method="post" action="/gestao/desafio/repositorios" style="max-width:760px">
+      <div class="field"><label for="linhas">Um participante por linha</label>
+        <span class="help">E-mail de acesso e link do repositório, separados por espaço, vírgula, ponto e vírgula ou tabulação (dá para colar duas colunas de uma planilha). Uma linha nova para quem já tem repositório troca o link.</span>
+        <textarea id="linhas" name="linhas" style="min-height:160px" placeholder="aluno@exemplo.com https://github.com/forja-dez/aluno-01">${result ? result.linhas : ''}</textarea></div>
+      <button class="btn small" type="submit">Cadastrar</button>
+    </form>
+  </details>
+  <div class="table-wrap" style="margin-top:1rem"><table class="data">
+    <thead><tr><th>Participante</th><th>GitHub</th><th>Repositório</th><th>App no ar</th><th>Finalizou em</th></tr></thead>
+    <tbody>${rows.map(r => html`<tr>
+      <td><a class="name" href="/gestao/p/${r.id}">${r.name}</a><br><span class="muted small">${r.email}</span></td>
+      <td>${r.github_user ? html`<a href="https://github.com/${r.github_user}" target="_blank" rel="noopener">${r.github_user}</a>` : html`<span class="muted">—</span>`}</td>
+      <td>${r.repo_url ? ext(r.repo_url) : html`<span class="muted">Sem repositório</span>`}</td>
+      <td>${r.live_url ? ext(r.live_url) : html`<span class="muted">—</span>`}</td>
+      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : html`<span class="pill">Não finalizou</span>`}</td>
+    </tr>`)}</tbody>
+  </table></div>`),
+  });
+}
 
 function configPage({ admin, settings, templates, admins, msg, error }) {
   const flash = { salvo: { type: 'ok', text: 'Configurações salvas.' }, gestor: { type: 'ok', text: 'Gestor adicionado.' }, senha: { type: 'ok', text: 'Senha alterada.' } }[msg];
@@ -477,4 +539,4 @@ function configPage({ admin, settings, templates, admins, msg, error }) {
   });
 }
 
-module.exports = { whatsappPage, adminSetupPage, importPage, adminLoginPage, dashboardPage, listPage, fichaPage, newParticipantPage, configPage, STAGES, REFERRALS, STATUS_LABEL, EVENT_LABEL, SETTINGS_FIELDS, medalClass, medalShort };
+module.exports = { challengeAdminPage, whatsappPage, adminSetupPage, importPage, adminLoginPage, dashboardPage, listPage, fichaPage, newParticipantPage, configPage, STAGES, REFERRALS, STATUS_LABEL, EVENT_LABEL, SETTINGS_FIELDS, medalClass, medalShort };

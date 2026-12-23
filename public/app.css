@@ -336,3 +336,6 @@ details.inline[open] summary { margin-bottom: .75rem; }
 /* Fila de envio pelo WhatsApp */
 #wa-queue tr.sent td { color: var(--muted); }
 #wa-queue tr.sent .btn { background: var(--bg); color: var(--ink); border-color: var(--line-strong); }
+pre.tree { background: var(--surface); border-radius: 8px; padding: .75rem 1rem; font-size: .875rem; overflow-x: auto; margin: 0 0 1rem; }
+code { font-size: .9em; background: var(--surface); padding: .05rem .3rem; border-radius: 4px; }
+.repo-link { word-break: break-all; }

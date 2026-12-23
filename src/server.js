@@ -160,6 +160,34 @@ function deadlinePassed(settings) {
   return !!settings.deadline && U.todayInBrazil() > settings.deadline;
 }
 
+// ---------- Desafio de dezembro ----------
+const CHALLENGE = 'dez-01-marmitaria';
+
+function challengeWindow(settings) {
+  const open = U.brLocal(settings.challenge_open_at), close = U.brLocal(settings.challenge_close_at);
+  const now = new Date();
+  const state = !open || !close ? 'sem_data' : now < open ? 'antes' : now >= close ? 'encerrado' : 'aberto';
+  return { open, close, state };
+}
+
+const getSubmission = pid => db.one('SELECT * FROM challenge_submissions WHERE participant_id=$1 AND challenge=$2', [pid, CHALLENGE]);
+
+// Nome do repositório por código, nunca pelo nome do aluno (a maioria é menor de idade).
+const repoName = pid => `dez-2026-${String(pid).padStart(3, '0')}`;
+
+// Aceita "usuario", "@usuario" ou o link do perfil. Regras do GitHub: até 39 caracteres, letras, números e hífens isolados.
+function cleanGithubUser(raw) {
+  const v = String(raw || '').trim().replace(/^(https?:\/\/)?(www\.)?github\.com\//i, '').replace(/^@/, '').replace(/\/$/, '');
+  return /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(v) ? v : null;
+}
+
+// Só o endereço do repositório: https://github.com/dono/repo, sem .git nem barra no fim.
+function cleanRepo(raw) {
+  const v = U.cleanHttps(raw);
+  const m = v && v.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
+  return m ? `https://github.com/${m[1]}/${m[2]}` : null;
+}
+
 // ---------- Ajudantes do participante ----------
 async function getResponse(pid) {
   let r = await db.one('SELECT * FROM responses WHERE participant_id=$1', [pid]);
@@ -298,7 +326,8 @@ app.post('/sair', wrap(async (req, res) => { await endSession(req, res, 'partici
 
 app.get('/inicio', requireParticipant(), wrap(async (req, res) => {
   const resp = await getResponse(req.p.id);
-  res.send(PV.homePage({ p: req.p, resp, progress: progressOf(req.p, resp.data), settings: await getSettings(), msg: req.query.msg, isMinor: isMinorP(req.p) }));
+  const settings = await getSettings();
+  res.send(PV.homePage({ p: req.p, resp, progress: progressOf(req.p, resp.data), settings, msg: req.query.msg, isMinor: isMinorP(req.p), win: challengeWindow(settings) }));
 }));
 
 app.get('/formulario/revisao', requireParticipant(), wrap(async (req, res) => {
@@ -372,6 +401,45 @@ app.post('/meus-dados/senha', requireParticipant(), wrap(async (req, res) => {
   if (nova !== String(req.body.confirma || '')) return err('As duas senhas novas não são iguais.');
   await db.q('UPDATE participants SET password_hash=$2 WHERE id=$1', [p.id, await bcrypt.hash(nova, 10)]);
   res.redirect('/meus-dados?msg=senha');
+}));
+
+app.get('/desafio', requireParticipant(), wrap(async (req, res) => {
+  const settings = await getSettings();
+  res.send(PV.challengePage({ p: req.p, settings, win: challengeWindow(settings), sub: await getSubmission(req.p.id), msg: req.query.msg }));
+}));
+
+// A trava da janela fica aqui, no servidor: o botão desabilitado na página é só conforto.
+app.post('/desafio', requireParticipant(), wrap(async (req, res) => {
+  const p = req.p;
+  const settings = await getSettings();
+  const win = challengeWindow(settings);
+  const sub = await getSubmission(p.id);
+  if (win.state !== 'aberto') return res.redirect('/desafio?msg=fechado');
+  if (!sub || !sub.repo_url) return res.redirect('/desafio?msg=sem_repo');
+  const checked = PV.CHECKLIST.map((_, i) => req.body[`c${i}`] === '1');
+  const live = U.cleanHttps(req.body.live_url);
+  const err = e => res.status(400).send(PV.challengePage({ p, settings, win, sub, error: e, form: { live: String(req.body.live_url || ''), checked } }));
+  if (live === null) return err('O link do app no ar não parece válido. Use o endereço completo que começa com https://, como https://seu-usuario.github.io/seu-app.');
+  if (checked.includes(false)) return err('Confirme todos os itens da lista antes de finalizar.');
+  await db.q('UPDATE challenge_submissions SET live_url=$3, submitted_at=now(), updated_at=now() WHERE participant_id=$1 AND challenge=$2', [p.id, CHALLENGE, live || null]);
+  await logEvent(p.id, 'desafio_finalizado', 'participante', live ? { texto: live } : {});
+  res.redirect('/desafio?msg=finalizado');
+}));
+
+// O usuário do GitHub pode ser informado antes da abertura: é com ele que a equipe cria o repositório e manda o convite.
+app.post('/desafio/github', requireParticipant(), wrap(async (req, res) => {
+  const p = req.p;
+  const settings = await getSettings();
+  const win = challengeWindow(settings);
+  if (win.state === 'encerrado') return res.redirect('/desafio?msg=fechado');
+  const user = cleanGithubUser(req.body.github_user);
+  if (!user) {
+    return res.status(400).send(PV.challengePage({ p, settings, win, sub: await getSubmission(p.id), githubError: 'Esse usuário do GitHub não parece válido. Use só o nome de usuário, como aparece em github.com/seu-usuario: letras, números e hífens.', githubValue: String(req.body.github_user || '') }));
+  }
+  await db.q(`INSERT INTO challenge_submissions (participant_id, challenge, github_user) VALUES ($1,$2,$3)
+    ON CONFLICT (participant_id, challenge) DO UPDATE SET github_user=EXCLUDED.github_user, updated_at=now()`, [p.id, CHALLENGE, user]);
+  await logEvent(p.id, 'desafio_github', 'participante', { texto: user });
+  res.redirect('/desafio?msg=github');
 }));
 
 // ---------- Gestão ----------
@@ -662,6 +730,46 @@ app.post('/gestao/importar', requireAdmin, express.raw({ type: 'application/octe
   res.json({ ok: true, created: r.created });
 }));
 
+async function challengeAdmin(req, res, result) {
+  const settings = await getSettings();
+  const rows = await db.many(`SELECT p.id, p.name, p.email, s.github_user, s.repo_url, s.live_url, s.submitted_at FROM participants p
+    LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1 WHERE p.active ORDER BY p.name`, [CHALLENGE]);
+  res.send(AV.challengeAdminPage({ admin: req.admin, rows, settings, win: challengeWindow(settings), result }));
+}
+
+app.get('/gestao/desafio', requireAdmin, wrap((req, res) => challengeAdmin(req, res)));
+
+// Entrada do scripts/desafio-github.js: e-mail, usuário do GitHub e nome do repositório, separados por tabulação.
+app.get('/gestao/desafio/github.tsv', requireAdmin, wrap(async (req, res) => {
+  const rows = await db.many(`SELECT p.id, p.email, s.github_user FROM participants p JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1
+    WHERE p.active AND s.github_user IS NOT NULL ORDER BY p.id`, [CHALLENGE]);
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `baixou ${rows.length} usuários do GitHub`]);
+  res.set('Content-Type', 'text/tab-separated-values; charset=utf-8');
+  res.set('Content-Disposition', 'attachment; filename="desafio-github.tsv"');
+  res.set('Cache-Control', 'no-store');
+  res.send(['email\tgithub\trepositorio', ...rows.map(r => `${r.email}\t${r.github_user}\t${repoName(r.id)}`)].join('\n') + '\n');
+}));
+
+// Uma linha por participante: e-mail e link do repositório, separados por espaço, vírgula, ponto e vírgula ou tabulação.
+app.post('/gestao/desafio/repositorios', requireAdmin, wrap(async (req, res) => {
+  const lines = String(req.body.linhas || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 500);
+  const errors = [];
+  let ok = 0;
+  for (const [i, line] of lines.entries()) {
+    const [email, url, extra] = line.split(/[\s,;]+/);
+    const p = email && await db.one('SELECT id FROM participants WHERE email=$1', [email.toLowerCase()]);
+    const repo = cleanRepo(url);
+    if (!p) { errors.push(`Linha ${i + 1}: nenhum participante com o e-mail ${email}.`); continue; }
+    if (!repo || extra) { errors.push(`Linha ${i + 1}: o link precisa ser https://github.com/dono/repositorio.`); continue; }
+    await db.q(`INSERT INTO challenge_submissions (participant_id, challenge, repo_url) VALUES ($1,$2,$3)
+      ON CONFLICT (participant_id, challenge) DO UPDATE SET repo_url=EXCLUDED.repo_url, updated_at=now()`, [p.id, CHALLENGE, repo]);
+    await logEvent(p.id, 'desafio_repositorio', req.admin.name, { texto: repo });
+    ok++;
+  }
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `cadastrou ${ok} repositórios do desafio`]);
+  await challengeAdmin(req, res, { ok, errors, linhas: errors.length ? req.body.linhas : '' });
+}));
+
 app.get('/gestao/configuracoes', requireAdmin, wrap(async (req, res) => {
   const settings = await getSettings();
   res.send(AV.configPage({ admin: req.admin, settings, templates: await getTemplates(settings), admins: await db.many('SELECT name, email FROM admins ORDER BY name'), msg: req.query.msg }));
@@ -672,8 +780,9 @@ app.post('/gestao/configuracoes', requireAdmin, wrap(async (req, res) => {
   for (const k of keys) {
     if (req.body[k] === undefined) continue;
     let v = String(req.body[k]).replace(/\r\n/g, '\n').trim().slice(0, 5000);
-    if ((k === 'whatsapp_link' || k === 'portal_url') && v && !/^https:\/\//i.test(v)) v = 'https://' + v.replace(/^http:\/\//i, '');
+    if ((k === 'whatsapp_link' || k === 'portal_url' || k === 'challenge_packet_url') && v && !/^https:\/\//i.test(v)) v = 'https://' + v.replace(/^http:\/\//i, '');
     if (k === 'deadline' && v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) v = '';
+    if ((k === 'challenge_open_at' || k === 'challenge_close_at') && !U.brLocal(v)) v = '';
     await db.q('INSERT INTO settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value', [k, v]);
   }
   res.redirect('/gestao/configuracoes?msg=salvo');

@@ -65,10 +65,27 @@ function brDateTime(ts) {
   return new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(ts));
 }
 
+// Data e hora digitadas na gestão (AAAA-MM-DDTHH:MM) valem no horário de Brasília, sem horário de verão desde 2019.
+function brLocal(v) {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v || '') ? new Date(`${v}:00-03:00`) : null;
+}
+
+// Link https digitado por alguém: completa o https:// que faltar. Devolve '' se vazio e null se inválido.
+function cleanHttps(raw) {
+  let v = String(raw || '').trim();
+  if (!v) return '';
+  if (/^http:\/\//i.test(v) || v.length > 500) return null;
+  if (!/^https:\/\//i.test(v)) v = 'https://' + v;
+  try {
+    const u = new URL(v);
+    return u.hostname.includes('.') ? u.href : null;
+  } catch { return null; }
+}
+
 function firstName(p) {
   return (p.preferred_name || p.name || '').trim().split(' ')[0];
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-module.exports = { UFS, normalizePhone, phoneIsValid, formatPhone, tidyName, todayInBrazil, ageOn, isoDate, brDate, brDateTime, firstName, EMAIL_RE };
+module.exports = { UFS, normalizePhone, phoneIsValid, formatPhone, tidyName, todayInBrazil, ageOn, isoDate, brDate, brDateTime, brLocal, cleanHttps, firstName, EMAIL_RE };

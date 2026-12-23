@@ -33,6 +33,17 @@ A parte 4 do formulário pergunta qual trilha o participante prefere e o que ele
 
 Nenhum dado de participante fica no repositório. Para importar a planilha de inscrição, use **Gestão > Participantes > Importar planilha**, ou rode `npm run import -- caminho/planilha.xlsx`. Quem já está no portal não é alterado. Participantes sem data de nascimento na planilha não conseguem criar a senha; o painel lista esses casos, e a correção é feita na ficha, em Editar cadastro.
 
+## Desafio de dezembro
+
+Abertura, encerramento e link do enunciado ficam em **Gestão > Configurações**. Cada participante informa o usuário do GitHub na página **Desafio**. Os repositórios são privados, ficam numa organização do GitHub e recebem um código (`dez-2026-001`), nunca o nome do aluno. Eles são criados a partir de um repositório-modelo por `scripts/desafio-github.js`, rodado num computador da equipe com o GitHub CLI autenticado (`gh auth login`) ou com `GITHUB_TOKEN`. O portal não guarda chave do GitHub.
+
+```
+node scripts/desafio-github.js criar ORGANIZACAO ORGANIZACAO/MODELO desafio-github.tsv > repos.txt
+node scripts/desafio-github.js travar ORGANIZACAO desafio-github.tsv
+```
+
+A lista `desafio-github.tsv` sai de **Gestão > Desafio**, e o `repos.txt` é colado em "Cadastrar repositórios". `--simular` mostra o que seria feito sem alterar nada. `travar` arquiva os repositórios no encerramento; o botão de finalizar do portal trava sozinho na hora definida.
+
 ## Railway
 
 Um serviço deste repositório e um Postgres. No serviço, defina `DATABASE_URL=${{Postgres.DATABASE_URL}}`, as variáveis do gestor e `NODE_ENV=production`, e gere um domínio. O `railway.json` define o início e a checagem de saúde em `/saude`.
