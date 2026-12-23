@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS challenge_submissions (
   participant_id INT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
   challenge TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
   github_user TEXT,
   repo_url TEXT,
   live_url TEXT,

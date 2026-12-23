@@ -26,6 +26,8 @@ const EVENT_LABEL = {
   desativado: 'Participante desativado',
   reativado: 'Participante reativado',
   criado: 'Adicionado manualmente',
+  desafio_liberado: 'Desafio de dezembro liberado pela gestão',
+  desafio_bloqueado: 'Desafio de dezembro bloqueado pela gestão',
   desafio_github: 'Informou o usuário do GitHub',
   desafio_repositorio: 'Repositório do desafio cadastrado',
   desafio_finalizado: 'Enviou a entrega do desafio de dezembro',
@@ -439,11 +441,12 @@ const SETTINGS_FIELDS = [
   ['challenge_packet_url', 'Desafio de dezembro: link do enunciado', 'O PDF oficial em português, aberto a quem tiver o link. Aparece na página do desafio.', 'url'],
 ];
 
-function challengeAdminPage({ admin, rows, settings, win, result }) {
-  const withGithub = rows.filter(r => r.github_user).length;
-  const withRepo = rows.filter(r => r.repo_url).length;
-  const done = rows.filter(r => r.submitted_at).length;
-  const withLive = rows.filter(r => r.submitted_at && r.live_url).length;
+function challengeAdminPage({ admin, rows, settings, win, result, msg }) {
+  const on = rows.filter(r => r.enabled);
+  const withGithub = on.filter(r => r.github_user).length;
+  const withRepo = on.filter(r => r.repo_url).length;
+  const done = on.filter(r => r.submitted_at).length;
+  const withLive = on.filter(r => r.submitted_at && r.live_url).length;
   const ext = url => html`<a class="repo-link" href="${url}" target="_blank" rel="noopener">${url.replace(/^https:\/\/(github\.com\/)?/, '')}</a>`;
   return page({
     title: 'Desafio de dezembro',
@@ -452,10 +455,11 @@ function challengeAdminPage({ admin, rows, settings, win, result }) {
     <p class="muted" style="margin:0">${windowText(win)} <a href="/gestao/configuracoes">Alterar datas</a></p></div></div>
   ${win.state === 'sem_data' ? html`<div class="notice warn"><p>Defina a abertura e o encerramento nas <a href="/gestao/configuracoes">Configurações</a>. Sem as duas datas, ninguém consegue enviar a entrega.</p></div>` : ''}
   ${settings.challenge_packet_url ? '' : html`<div class="notice warn"><p>O link do enunciado ainda não está nas <a href="/gestao/configuracoes">Configurações</a>.</p></div>`}
+  ${msg === 'liberacao' ? html`<div class="notice ok" role="status"><p>Liberação salva. O desafio está liberado para ${on.length} ${on.length === 1 ? 'participante' : 'participantes'}.</p></div>` : ''}
   ${result ? html`<div class="notice ${result.errors.length ? 'warn' : 'ok'}" role="status"><p>${result.ok} ${result.ok === 1 ? 'repositório cadastrado' : 'repositórios cadastrados'}.${result.errors.length ? ` ${result.errors.length} ${result.errors.length === 1 ? 'linha não foi aceita' : 'linhas não foram aceitas'}:` : ''}</p>
     ${result.errors.length ? html`<ul style="margin:.4rem 0 0;padding-left:1.2rem">${result.errors.map(e => html`<li>${e}</li>`)}</ul>` : ''}</div>` : ''}
   <div class="stats">
-    <div class="stat"><b>${rows.length}</b><span>participantes ativos</span></div>
+    <div class="stat"><b>${on.length}</b><span>liberados, de ${rows.length} ativos</span></div>
     <div class="stat"><b>${withGithub}</b><span>informaram o GitHub</span></div>
     <div class="stat"><b>${withRepo}</b><span>com repositório</span></div>
     <div class="stat"><b>${done}</b><span>enviaram a entrega</span></div>
@@ -481,16 +485,23 @@ function challengeAdminPage({ admin, rows, settings, win, result }) {
       <button class="btn small" type="submit">Cadastrar</button>
     </form>
   </details>
-  <div class="table-wrap" style="margin-top:1rem"><table class="data">
-    <thead><tr><th>Participante</th><th>GitHub</th><th>Repositório</th><th>App no ar</th><th>Enviou em</th></tr></thead>
+  <form method="post" action="/gestao/desafio/liberar" style="margin-top:1.5rem">
+  <h2>Quem faz o desafio</h2>
+  <p class="muted small" style="max-width:760px">Marque quem pode ver e fazer o desafio e clique em Salvar liberação. Só quem está liberado vê a aba Desafio no portal, entra na lista para o script e pode receber repositório. Quem ficar sem marca deixa de ver o desafio; o que já tinha enviado fica guardado.</p>
+  <button class="btn small" type="submit" style="margin-bottom:.75rem">Salvar liberação</button>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>Liberado</th><th>Participante</th><th>GitHub</th><th>Repositório</th><th>App no ar</th><th>Enviou em</th></tr></thead>
     <tbody>${rows.map(r => html`<tr>
+      <td class="check"><input type="checkbox" name="liberado" value="${r.id}" ${r.enabled ? raw('checked') : ''} aria-label="Liberar o desafio para ${r.name}"></td>
       <td><a class="name" href="/gestao/p/${r.id}">${r.name}</a><br><span class="muted small">${r.email}</span></td>
       <td>${r.github_user ? html`<a href="https://github.com/${r.github_user}" target="_blank" rel="noopener">${r.github_user}</a>` : html`<span class="muted">—</span>`}</td>
-      <td>${r.repo_url ? ext(r.repo_url) : html`<span class="muted">Sem repositório</span>`}</td>
+      <td>${r.repo_url ? ext(r.repo_url) : html`<span class="muted">${r.enabled ? 'Sem repositório' : '—'}</span>`}</td>
       <td>${r.live_url ? ext(r.live_url) : html`<span class="muted">—</span>`}</td>
-      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : html`<span class="pill">Não enviou</span>`}</td>
+      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : r.enabled ? html`<span class="pill">Não enviou</span>` : html`<span class="muted">—</span>`}</td>
     </tr>`)}</tbody>
-  </table></div>`),
+  </table></div>
+  <button class="btn small" type="submit" style="margin-top:.75rem">Salvar liberação</button>
+  </form>`),
   });
 }
 

@@ -10,6 +10,7 @@ const MESSAGES = {
   senha: { type: 'ok', text: 'Senha alterada.' },
   bemvindo: { type: 'ok', text: 'Senha criada. A partir de agora, entre com o seu e-mail e essa senha.' },
   prazo: { type: 'warn', text: 'O prazo para editar respostas já terminou. Fale com a equipe se precisar corrigir algo.' },
+  desafio: { type: 'warn', text: 'O desafio de dezembro está liberado só para os participantes convidados para esta etapa. Se você recebeu o convite e não consegue abrir, fale com a equipe.' },
 };
 
 function privacyText(s) {
@@ -233,7 +234,7 @@ function homePage({ p, resp, progress, settings, msg, isMinor, win }) {
   ${notice(flash)}
   <div class="hello"><h1>Olá, ${firstName(p)}</h1>
     <p class="muted">Você participou da Olimpíada Nacional de IA. Estamos montando um intensivo com duas trilhas, Founder e Product Developer, e queremos entender qual combina com você.${deadline && !sent ? ` Responda até ${deadline}.` : ''}</p></div>
-  ${win.state !== 'sem_data' ? html`<div class="status-card"><h2>Desafio de dezembro</h2>
+  ${p.challenge_enabled && win.state !== 'sem_data' ? html`<div class="status-card"><h2>Desafio de dezembro</h2>
     <p class="muted">${windowText(win)}</p>
     <a class="btn" href="/desafio">Abrir o desafio</a></div>` : ''}
   <div class="status-card">${card}</div>

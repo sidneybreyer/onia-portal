@@ -90,7 +90,9 @@ async function sessionUser(req, kind) {
   const s = await db.one('SELECT user_id FROM sessions WHERE token_hash=$1 AND kind=$2 AND expires_at > now()', [hashToken(token), kind]);
   if (!s) return null;
   if (kind === 'admin') return db.one('SELECT id, email, name, password_hash FROM admins WHERE id=$1', [s.user_id]);
-  return db.one('SELECT * FROM participants WHERE id=$1 AND active', [s.user_id]);
+  // challenge_enabled: se a gestão liberou o desafio de dezembro para esta pessoa (aba, cartão e rotas do desafio).
+  return db.one(`SELECT p.*, COALESCE(c.enabled, false) AS challenge_enabled FROM participants p
+    LEFT JOIN challenge_submissions c ON c.participant_id=p.id AND c.challenge=$2 WHERE p.id=$1 AND p.active`, [s.user_id, CHALLENGE]);
 }
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -403,13 +405,16 @@ app.post('/meus-dados/senha', requireParticipant(), wrap(async (req, res) => {
   res.redirect('/meus-dados?msg=senha');
 }));
 
-app.get('/desafio', requireParticipant(), wrap(async (req, res) => {
+// O desafio só abre para quem a gestão liberou. A trava fica no servidor; esconder a aba é só conforto.
+const requireChallenge = (req, res, next) => req.p.challenge_enabled ? next() : res.redirect('/inicio?msg=desafio');
+
+app.get('/desafio', requireParticipant(), requireChallenge, wrap(async (req, res) => {
   const settings = await getSettings();
   res.send(PV.challengePage({ p: req.p, settings, win: challengeWindow(settings), sub: await getSubmission(req.p.id), msg: req.query.msg }));
 }));
 
 // A trava da janela fica aqui, no servidor: o botão desabilitado na página é só conforto.
-app.post('/desafio', requireParticipant(), wrap(async (req, res) => {
+app.post('/desafio', requireParticipant(), requireChallenge, wrap(async (req, res) => {
   const p = req.p;
   const settings = await getSettings();
   const win = challengeWindow(settings);
@@ -427,7 +432,7 @@ app.post('/desafio', requireParticipant(), wrap(async (req, res) => {
 }));
 
 // O usuário do GitHub pode ser informado antes da abertura: é com ele que a equipe cria o repositório e manda o convite.
-app.post('/desafio/github', requireParticipant(), wrap(async (req, res) => {
+app.post('/desafio/github', requireParticipant(), requireChallenge, wrap(async (req, res) => {
   const p = req.p;
   const settings = await getSettings();
   const win = challengeWindow(settings);
@@ -732,17 +737,36 @@ app.post('/gestao/importar', requireAdmin, express.raw({ type: 'application/octe
 
 async function challengeAdmin(req, res, result) {
   const settings = await getSettings();
-  const rows = await db.many(`SELECT p.id, p.name, p.email, s.github_user, s.repo_url, s.live_url, s.submitted_at FROM participants p
-    LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1 WHERE p.active ORDER BY p.name`, [CHALLENGE]);
-  res.send(AV.challengeAdminPage({ admin: req.admin, rows, settings, win: challengeWindow(settings), result }));
+  const rows = await db.many(`SELECT p.id, p.name, p.email, COALESCE(s.enabled, false) AS enabled, s.github_user, s.repo_url, s.live_url, s.submitted_at FROM participants p
+    LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1 WHERE p.active ORDER BY COALESCE(s.enabled, false) DESC, p.name`, [CHALLENGE]);
+  res.send(AV.challengeAdminPage({ admin: req.admin, rows, settings, win: challengeWindow(settings), result, msg: req.query.msg }));
 }
 
 app.get('/gestao/desafio', requireAdmin, wrap((req, res) => challengeAdmin(req, res)));
 
+// A lista inteira de marcados vale como a nova liberação: quem estava liberado e ficou sem marca perde o acesso.
+app.post('/gestao/desafio/liberar', requireAdmin, wrap(async (req, res) => {
+  const ids = [].concat(req.body.liberado || []).map(Number).filter(n => Number.isInteger(n) && n > 0);
+  const enabledIds = async c => new Set((await c.query(`SELECT s.participant_id FROM challenge_submissions s JOIN participants p ON p.id=s.participant_id
+    WHERE s.challenge=$1 AND s.enabled AND p.active`, [CHALLENGE])).rows.map(r => r.participant_id));
+  const [before, after] = await db.tx(async c => {
+    const b = await enabledIds(c);
+    await c.query(`UPDATE challenge_submissions SET enabled=false, updated_at=now() WHERE challenge=$1 AND enabled AND NOT (participant_id = ANY($2::int[]))
+      AND participant_id IN (SELECT id FROM participants WHERE active)`, [CHALLENGE, ids]);
+    await c.query(`INSERT INTO challenge_submissions (participant_id, challenge, enabled) SELECT id, $1, true FROM participants WHERE active AND id = ANY($2::int[])
+      ON CONFLICT (participant_id, challenge) DO UPDATE SET enabled=true, updated_at=now()`, [CHALLENGE, ids]);
+    return [b, await enabledIds(c)];
+  });
+  for (const id of after) if (!before.has(id)) await logEvent(id, 'desafio_liberado', req.admin.name);
+  for (const id of before) if (!after.has(id)) await logEvent(id, 'desafio_bloqueado', req.admin.name);
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `liberou o desafio para ${after.size}`]);
+  res.redirect('/gestao/desafio?msg=liberacao');
+}));
+
 // Entrada do scripts/desafio-github.js: e-mail, usuário do GitHub e nome do repositório, separados por tabulação.
 app.get('/gestao/desafio/github.tsv', requireAdmin, wrap(async (req, res) => {
   const rows = await db.many(`SELECT p.id, p.email, s.github_user FROM participants p JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1
-    WHERE p.active AND s.github_user IS NOT NULL ORDER BY p.id`, [CHALLENGE]);
+    WHERE p.active AND s.enabled AND s.github_user IS NOT NULL ORDER BY p.id`, [CHALLENGE]);
   await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `baixou ${rows.length} usuários do GitHub`]);
   res.set('Content-Type', 'text/tab-separated-values; charset=utf-8');
   res.set('Content-Disposition', 'attachment; filename="desafio-github.tsv"');
@@ -757,9 +781,11 @@ app.post('/gestao/desafio/repositorios', requireAdmin, wrap(async (req, res) => 
   let ok = 0;
   for (const [i, line] of lines.entries()) {
     const [email, url, extra] = line.split(/[\s,;]+/);
-    const p = email && await db.one('SELECT id FROM participants WHERE email=$1', [email.toLowerCase()]);
+    const p = email && await db.one(`SELECT p.id, COALESCE(s.enabled, false) AS enabled FROM participants p
+      LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$2 WHERE p.email=$1`, [email.toLowerCase(), CHALLENGE]);
     const repo = cleanRepo(url);
     if (!p) { errors.push(`Linha ${i + 1}: nenhum participante com o e-mail ${email}.`); continue; }
+    if (!p.enabled) { errors.push(`Linha ${i + 1}: ${email} não está liberado para o desafio. Libere na tabela antes de cadastrar o repositório.`); continue; }
     if (!repo || extra) { errors.push(`Linha ${i + 1}: o link precisa ser https://github.com/dono/repositorio.`); continue; }
     await db.q(`INSERT INTO challenge_submissions (participant_id, challenge, repo_url) VALUES ($1,$2,$3)
       ON CONFLICT (participant_id, challenge) DO UPDATE SET repo_url=EXCLUDED.repo_url, updated_at=now()`, [p.id, CHALLENGE, repo]);

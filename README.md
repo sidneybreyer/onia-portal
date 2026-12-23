@@ -35,7 +35,7 @@ Nenhum dado de participante fica no repositório. Para importar a planilha de in
 
 ## Desafio de dezembro
 
-Abertura, encerramento e link do enunciado ficam em **Gestão > Configurações**. Cada participante informa o usuário do GitHub na página **Desafio**. Os repositórios são privados, ficam numa organização do GitHub e recebem um código (`dez-2026-001`), nunca o nome do aluno. Eles são criados a partir de um repositório-modelo por `scripts/desafio-github.js`, rodado num computador da equipe com o GitHub CLI autenticado (`gh auth login`) ou com `GITHUB_TOKEN`. O portal não guarda chave do GitHub.
+Abertura, encerramento e link do enunciado ficam em **Gestão > Configurações**. Em **Gestão > Desafio**, a gestão marca quem está liberado: só essas pessoas veem a aba Desafio, entram na lista para o script e podem receber repositório. Cada participante informa o usuário do GitHub na página **Desafio**. Os repositórios são privados, ficam numa organização do GitHub e recebem um código (`dez-2026-001`), nunca o nome do aluno. Eles são criados a partir de um repositório-modelo por `scripts/desafio-github.js`, rodado num computador da equipe com o GitHub CLI autenticado (`gh auth login`) ou com `GITHUB_TOKEN`. O portal não guarda chave do GitHub.
 
 ```
 node scripts/desafio-github.js criar ORGANIZACAO ORGANIZACAO/MODELO desafio-github.tsv > repos.txt

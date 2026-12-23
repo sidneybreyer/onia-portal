@@ -45,7 +45,7 @@ function participantShell(p, current, content) {
   <a class="brand" href="/inicio">${MARK}<span>${NAME}</span></a>
   <nav aria-label="Principal">
     ${link('/inicio', 'Início', 'inicio')}
-    ${link('/desafio', 'Desafio', 'desafio')}
+    ${p.challenge_enabled ? link('/desafio', 'Desafio', 'desafio') : ''}
     ${link('/meus-dados', 'Meus dados', 'dados')}
     <form method="post" action="/sair"><button class="btn quiet small" type="submit">Sair</button></form>
   </nav>
