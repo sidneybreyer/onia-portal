@@ -24,6 +24,9 @@ DATABASE_URL=postgres://... ADMIN_EMAIL=... ADMIN_NAME="..." ADMIN_PASSWORD=... 
 | `PGSSL=1` | Só se o banco exigir SSL. |
 | `PROGRAM_NAME` | Nome do programa nas telas, nos e-mails e na exportação. Sem ela, vale "Forja". |
 | `ASSET_VERSION` | Opcional. A versão dos arquivos estáticos é calculada sozinha a cada deploy; defina só se quiser forçar um valor. |
+| `GITHUB_TOKEN` | Opcional. Fine-grained PAT da equipe com permissão `Contents: Read and write` restrita ao repositório de entregas do desafio. |
+| `GITHUB_SUBMISSIONS_REPO` | Opcional. Repositório privado da equipe que recebe as entregas automaticamente, no formato `DONO/REPOSITORIO` (ex.: `forja-onia/dez-2026`). |
+| `GITHUB_SUBMISSIONS_BRANCH` | Opcional. Branch usado na sincronização das entregas (padrão: `main`). |
 
 ## Sinal de trilha
 
@@ -35,14 +38,24 @@ Nenhum dado de participante fica no repositório. Para importar a planilha de in
 
 ## Desafio de dezembro
 
-Abertura, encerramento e link do enunciado ficam em **Gestão > Configurações**. Em **Gestão > Desafio**, a gestão marca quem está liberado: só essas pessoas veem a aba Desafio, entram na lista para o script e podem receber repositório. Cada participante informa o usuário do GitHub na página **Desafio**. Os repositórios são privados, ficam numa organização do GitHub e recebem um código (`dez-2026-001`), nunca o nome do aluno. Eles são criados a partir de um repositório-modelo por `scripts/desafio-github.js`, rodado num computador da equipe com o GitHub CLI autenticado (`gh auth login`) ou com `GITHUB_TOKEN`. O portal não guarda chave do GitHub.
+Abertura e encerramento ficam em **Gestão > Configurações**. Em **Gestão > Desafio**, a gestão envia o **PDF do enunciado** e a **pasta inicial (starter)** (que ficam salvos no banco do portal e só liberam para os participantes no horário de abertura) e marca quem está liberado para ver a aba **Desafio**. *(Se preferir, o link externo do enunciado em Configurações continua funcionando como alternativa ao upload de PDF.)*
 
-```
-node scripts/desafio-github.js criar ORGANIZACAO ORGANIZACAO/MODELO desafio-github.tsv > repos.txt
-node scripts/desafio-github.js travar ORGANIZACAO desafio-github.tsv
-```
+Os participantes **não precisam criar conta no GitHub nem usar Git**. Na página **Desafio**, cada participante envia diretamente pelo navegador:
+- `PROBLEM_BRIEF.md` (por arquivo ou digitando/colando o texto);
+- `DECISION_LOG.md` (por arquivo ou digitando/colando o texto);
+- a pasta `app/` inteira (arrastando a pasta, escolhendo a pasta no navegador ou adicionando arquivos soltos).
 
-A lista `desafio-github.tsv` sai de **Gestão > Desafio**, e o `repos.txt` é colado em "Cadastrar repositórios". `--simular` mostra o que seria feito sem alterar nada. `travar` arquiva os repositórios no encerramento; o botão Enviar entrega do portal trava sozinho na hora definida.
+Os arquivos são salvos no banco do portal (limite de 5 MB por arquivo e 15 MB / 100 arquivos por entrega) e ficam travados automaticamente no horário de encerramento definido.
+
+### Sincronização automática no GitHub da equipe
+
+Quando `GITHUB_TOKEN` e `GITHUB_SUBMISSIONS_REPO` estão configurados, cada clique em **Enviar entrega** cria um commit atômico na pasta anônima do participante (`dez-2026-001/`, sem nome nem e-mail) dentro de um único repositório privado da equipe:
+
+1. Crie um repositório privado na organização da Forja (ex.: `forja-onia/dez-2026`) inicializado com um `README.md` no branch `main`.
+2. Crie um **Fine-grained Personal Access Token** com acesso restrito a esse repositório e permissão `Contents: Read and write`.
+3. Defina `GITHUB_TOKEN` e `GITHUB_SUBMISSIONS_REPO=forja-onia/dez-2026` nas variáveis de ambiente do portal (ex.: no Railway).
+
+A equipe pode acompanhar tudo em **Gestão > Desafio**, abrir direto a pasta de cada entrega no GitHub, baixar qualquer entrega (ou todas de uma vez) em `.zip`, e reenviar ao GitHub com 1 clique caso ocorra alguma falha temporária de rede.
 
 ## Railway
 

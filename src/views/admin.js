@@ -437,71 +437,196 @@ const SETTINGS_FIELDS = [
   ['retention', 'Prazo de retenção dos dados', 'Ex.: 2 anos após o fim do programa.', 'text'],
   ['privacy_contact', 'Contato de privacidade', 'Para pedidos de acesso, correção ou exclusão.', 'text'],
   ['challenge_open_at', 'Desafio de dezembro: abertura', 'Data e hora de Brasília. Antes disso, a página do desafio fica só para leitura.', 'datetime-local'],
-  ['challenge_close_at', 'Desafio de dezembro: encerramento', 'Data e hora de Brasília. A partir daí, o botão Enviar entrega trava. O repositório no GitHub precisa ser travado à parte.', 'datetime-local'],
-  ['challenge_packet_url', 'Desafio de dezembro: link do enunciado', 'O PDF oficial em português, aberto a quem tiver o link. Aparece na página do desafio.', 'url'],
+  ['challenge_close_at', 'Desafio de dezembro: encerramento', 'Data e hora de Brasília. A partir daí, o envio de arquivos e o botão Enviar entrega travam sozinhos.', 'datetime-local'],
+  ['challenge_packet_url', 'Desafio de dezembro: link externo do enunciado (opcional)', 'Só precisa preencher se não enviar o PDF diretamente em Gestão > Desafio. Aparece para os participantes apenas depois da abertura.', 'url'],
 ];
 
-function challengeAdminPage({ admin, rows, settings, win, result, msg }) {
+function challengeAdminPage({ admin, rows, settings, materials = { pdf: null, starter: [] }, win, ghConfig, syncSummary, msg }) {
   const on = rows.filter(r => r.enabled);
-  const withGithub = on.filter(r => r.github_user).length;
-  const withRepo = on.filter(r => r.repo_url).length;
+  const withFiles = on.filter(r => r.file_count > 0).length;
   const done = on.filter(r => r.submitted_at).length;
+  const synced = on.filter(r => r.submitted_at && r.github_status === 'sincronizado').length;
+  const pendingSync = on.filter(r => r.submitted_at && r.github_status !== 'sincronizado').length;
   const withLive = on.filter(r => r.submitted_at && r.live_url).length;
   const ext = url => html`<a class="repo-link" href="${url}" target="_blank" rel="noopener">${url.replace(/^https:\/\/(github\.com\/)?/, '')}</a>`;
+  const flash = {
+    liberacao: { type: 'ok', text: `Liberação salva. O desafio está liberado para ${on.length} ${on.length === 1 ? 'participante' : 'participantes'}.` },
+    sincronizado: { type: 'ok', text: 'Entrega sincronizada com o GitHub.' },
+    erro_sync: { type: 'error', text: 'Falha ao sincronizar com o GitHub. Abra a entrega do participante para ver o detalhe do erro.' },
+    sem_github: { type: 'warn', text: 'A sincronização com o GitHub ainda não está configurada nas variáveis de ambiente.' },
+  }[msg];
+  const hasPdf = !!materials.pdf;
+  const starter = materials.starter || [];
+
   return page({
     title: 'Desafio de dezembro',
+    scripts: ['challenge-admin.js'],
     body: adminShell(admin, 'desafio', html`
-  <div class="page-head"><div><h1>Desafio de dezembro</h1>
-    <p class="muted" style="margin:0">${windowText(win)} <a href="/gestao/configuracoes">Alterar datas</a></p></div></div>
+  <div class="page-head">
+    <div><h1>Desafio de dezembro</h1>
+      <p class="muted" style="margin:0">${windowText(win)} <a href="/gestao/configuracoes">Alterar datas</a></p></div>
+    <div class="actions">
+      <a class="btn secondary small" href="/gestao/desafio/mapa.csv">Baixar mapa (CSV)</a>
+      ${done > 0 ? html`<a class="btn secondary small" href="/gestao/desafio/exportar.zip">Baixar entregas (.zip)</a>` : ''}
+      ${withFiles > done ? html`<a class="btn quiet small" href="/gestao/desafio/exportar.zip?rascunhos=1">Baixar incluindo rascunhos</a>` : ''}
+    </div>
+  </div>
   ${win.state === 'sem_data' ? html`<div class="notice warn"><p>Defina a abertura e o encerramento nas <a href="/gestao/configuracoes">Configurações</a>. Sem as duas datas, ninguém consegue enviar a entrega.</p></div>` : ''}
-  ${settings.challenge_packet_url ? '' : html`<div class="notice warn"><p>O link do enunciado ainda não está nas <a href="/gestao/configuracoes">Configurações</a>.</p></div>`}
-  ${msg === 'liberacao' ? html`<div class="notice ok" role="status"><p>Liberação salva. O desafio está liberado para ${on.length} ${on.length === 1 ? 'participante' : 'participantes'}.</p></div>` : ''}
-  ${result ? html`<div class="notice ${result.errors.length ? 'warn' : 'ok'}" role="status"><p>${result.ok} ${result.ok === 1 ? 'repositório cadastrado' : 'repositórios cadastrados'}.${result.errors.length ? ` ${result.errors.length} ${result.errors.length === 1 ? 'linha não foi aceita' : 'linhas não foram aceitas'}:` : ''}</p>
-    ${result.errors.length ? html`<ul style="margin:.4rem 0 0;padding-left:1.2rem">${result.errors.map(e => html`<li>${e}</li>`)}</ul>` : ''}</div>` : ''}
+  ${!hasPdf && !settings.challenge_packet_url ? html`<div class="notice warn"><p>Ainda não há PDF do enunciado (envie abaixo ou informe um link externo nas <a href="/gestao/configuracoes">Configurações</a>).</p></div>` : ''}
+  ${notice(flash)}
+  ${syncSummary ? html`<div class="notice ${syncSummary.errors.length ? 'warn' : 'ok'}" role="status"><p>${syncSummary.ok} de ${syncSummary.total} ${syncSummary.total === 1 ? 'entrega sincronizada' : 'entregas sincronizadas'} no GitHub.</p>
+    ${syncSummary.errors.length ? html`<ul style="margin:.4rem 0 0;padding-left:1.2rem">${syncSummary.errors.map(e => html`<li>${e}</li>`)}</ul>` : ''}</div>` : ''}
+
+  <div class="panel" id="materials-admin" style="margin-bottom:1.25rem">
+    <h2>Materiais do desafio (PDF e pasta inicial)</h2>
+    <p class="muted small" style="margin-bottom:1rem">Os arquivos ficam guardados no banco do portal e só aparecem para os participantes depois do horário de abertura definido em Configurações.</p>
+    <div id="materials-status" aria-live="polite"></div>
+    <div class="cfg-grid">
+      <div>
+        <h3>Enunciado (PDF)</h3>
+        <p id="mat-pdf-info" style="margin-bottom:.6rem">${hasPdf
+          ? html`<span class="pill ok">PDF no portal</span> <code>${materials.pdf.path}</code> <span class="muted small">(${materials.pdf.size_fmt})</span>`
+          : settings.challenge_packet_url
+            ? html`<span class="pill prog">Link externo</span> <a class="small" href="${settings.challenge_packet_url}" target="_blank" rel="noopener">Abrir link das Configurações</a>`
+            : html`<span class="muted small">Nenhum PDF enviado ao portal.</span>`}</p>
+        <div class="upload-actions">
+          <label class="btn secondary small file-btn">Enviar PDF (.pdf)<input type="file" id="mat-pdf-input" accept=".pdf,application/pdf"></label>
+          <a class="btn quiet small" id="mat-pdf-open" href="/gestao/desafio/materiais/enunciado.pdf" target="_blank" rel="noopener" ${hasPdf ? '' : raw('hidden')}>Abrir PDF</a>
+          <button class="btn quiet small" type="button" id="mat-pdf-remove" ${hasPdf ? '' : raw('hidden')}>Remover PDF</button>
+        </div>
+      </div>
+      <div>
+        <h3>Pasta inicial (Starter)</h3>
+        <p class="muted small" style="margin-bottom:.6rem">Envie a pasta com <code>PROBLEM_BRIEF.md</code>, <code>DECISION_LOG.md</code>, <code>app/index.html</code> etc. Os participantes baixam tudo pronto em <code>forja-pasta-inicial.zip</code>.</p>
+        <div class="upload-actions">
+          <label class="btn secondary small file-btn">Enviar pasta inicial<input type="file" id="mat-starter-folder" webkitdirectory multiple></label>
+          <label class="btn secondary small file-btn">Adicionar arquivos<input type="file" id="mat-starter-files" multiple></label>
+          <a class="btn quiet small" id="mat-starter-zip" href="/gestao/desafio/materiais/pasta-inicial.zip" ${starter.length ? '' : raw('hidden')}>Baixar .zip</a>
+          <button class="btn quiet small" type="button" id="mat-starter-clear" ${starter.length ? '' : raw('hidden')}>Limpar tudo</button>
+        </div>
+        <div id="mat-starter-list">
+          ${starter.length ? html`<ul class="file-list">${starter.map(f => html`<li>
+            <span><code>${f.path}</code></span>
+            <span class="file-meta"><span class="muted small num">${f.size_fmt}</span><button type="button" class="btn quiet small" data-remove-starter="${f.path}">Remover</button></span>
+          </li>`)}</ul>` : html`<p class="muted small" style="margin:.5rem 0 0">Nenhum arquivo da pasta inicial enviado ainda.</p>`}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-bottom:1.25rem">
+    ${ghConfig && ghConfig.configured
+      ? html`<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap">
+          <div>
+            <strong>GitHub automático ativo:</strong>
+            <a href="https://github.com/${ghConfig.repo}" target="_blank" rel="noopener"><code>${ghConfig.repo}</code></a>
+            <span class="muted small"> (branch <code>${ghConfig.branch}</code> · pasta por código, ex.: <code>dez-2026-001/</code>)</span>
+          </div>
+          ${pendingSync > 0 ? html`<form method="post" action="/gestao/desafio/sincronizar-pendentes" style="margin:0">
+            <button class="btn secondary small" type="submit">Sincronizar ${pendingSync} ${pendingSync === 1 ? 'pendente' : 'pendentes'}</button>
+          </form>` : ''}
+        </div>`
+      : html`<p style="margin:0"><strong>Sincronização automática no GitHub desativada.</strong> Os arquivos dos participantes ficam salvos no banco do portal (você pode ver e baixar em ZIP). Para publicar cada entrega automaticamente no repositório privado da equipe, defina <code>GITHUB_TOKEN</code> e <code>GITHUB_SUBMISSIONS_REPO</code> (ex.: <code>forja-onia/dez-2026</code>) nas variáveis de ambiente do servidor.</p>`}
+  </div>
+
   <div class="stats">
     <div class="stat"><b>${on.length}</b><span>liberados, de ${rows.length} ativos</span></div>
-    <div class="stat"><b>${withGithub}</b><span>informaram o GitHub</span></div>
-    <div class="stat"><b>${withRepo}</b><span>com repositório</span></div>
+    <div class="stat"><b>${withFiles}</b><span>com arquivos salvos</span></div>
     <div class="stat"><b>${done}</b><span>enviaram a entrega</span></div>
+    <div class="stat"><b>${synced}</b><span>no GitHub</span></div>
     <div class="stat"><b>${withLive}</b><span>com app no ar</span></div>
   </div>
-  <details class="inline"><summary>Criar os repositórios no GitHub</summary>
-    <div style="max-width:760px">
-      <p class="small">Os repositórios são criados por um script, num computador da equipe, a partir de um repositório-modelo da organização. Cada um recebe um código (<code>dez-2026-001</code>), nunca o nome do aluno. O portal não guarda nenhuma chave do GitHub.</p>
-      <ol class="small">
-        <li><a href="/gestao/desafio/github.tsv">Baixe a lista de usuários do GitHub</a> (${withGithub} ${withGithub === 1 ? 'participante' : 'participantes'}).</li>
-        <li>Na pasta do portal, rode <code>node scripts/desafio-github.js criar ORGANIZACAO ORGANIZACAO/MODELO desafio-github.tsv &gt; repos.txt</code>. Pode rodar de novo quando chegarem novos usuários: quem já tem repositório só recebe o convite outra vez.</li>
-        <li>Cole o conteúdo de <code>repos.txt</code> em “Cadastrar repositórios”, abaixo.</li>
-        <li>No encerramento, rode <code>node scripts/desafio-github.js travar ORGANIZACAO desafio-github.tsv</code>. Os repositórios ficam arquivados, só para leitura.</li>
-      </ol>
-      <p class="small muted">Acrescente <code>--simular</code> para ver o que seria feito sem mudar nada no GitHub.</p>
-    </div>
-  </details>
-  <details class="inline" ${withRepo === 0 || (result && result.errors.length) ? raw('open') : ''}><summary>Cadastrar repositórios</summary>
-    <form method="post" action="/gestao/desafio/repositorios" style="max-width:760px">
-      <div class="field"><label for="linhas">Um participante por linha</label>
-        <span class="help">E-mail de acesso e link do repositório, separados por espaço, vírgula, ponto e vírgula ou tabulação (dá para colar duas colunas de uma planilha). Uma linha nova para quem já tem repositório troca o link.</span>
-        <textarea id="linhas" name="linhas" style="min-height:160px" placeholder="aluno@exemplo.com https://github.com/forja-dez/aluno-01">${result ? result.linhas : ''}</textarea></div>
-      <button class="btn small" type="submit">Cadastrar</button>
-    </form>
-  </details>
+
   <form method="post" action="/gestao/desafio/liberar" style="margin-top:1.5rem">
   <h2>Quem faz o desafio</h2>
-  <p class="muted small" style="max-width:760px">Marque quem pode ver e fazer o desafio e clique em Salvar liberação. Só quem está liberado vê a aba Desafio no portal, entra na lista para o script e pode receber repositório. Quem ficar sem marca deixa de ver o desafio; o que já tinha enviado fica guardado.</p>
+  <p class="muted small" style="max-width:760px">Marque quem pode ver e fazer o desafio e clique em Salvar liberação. Só quem está liberado vê a aba Desafio no portal e pode enviar arquivos. Quem ficar sem marca deixa de ver o desafio; o que já tinha enviado fica guardado.</p>
   <button class="btn small" type="submit" style="margin-bottom:.75rem">Salvar liberação</button>
   <div class="table-wrap"><table class="data">
-    <thead><tr><th>Liberado</th><th>Participante</th><th>GitHub</th><th>Repositório</th><th>App no ar</th><th>Enviou em</th></tr></thead>
-    <tbody>${rows.map(r => html`<tr>
+    <thead><tr><th>Liberado</th><th>Participante</th><th>Arquivos</th><th>GitHub</th><th>App no ar</th><th>Enviou em</th></tr></thead>
+    <tbody>${rows.map(r => {
+      let ghCell = html`<span class="muted">—</span>`;
+      if (r.github_status === 'sincronizado' && r.repo_url) {
+        ghCell = html`<a href="${r.repo_url}" target="_blank" rel="noopener"><code>${r.code}</code></a>${r.github_commit_sha ? html` <span class="muted small">${r.github_commit_sha.slice(0, 7)}</span>` : ''}`;
+      } else if (r.github_status === 'erro') {
+        ghCell = html`<a href="/gestao/desafio/p/${r.id}" class="pill danger" title="${r.github_error || ''}">Erro no sync</a>`;
+      } else if (r.submitted_at && ghConfig && ghConfig.configured) {
+        ghCell = html`<a href="/gestao/desafio/p/${r.id}" class="pill warn">Pendente</a>`;
+      }
+      return html`<tr>
       <td class="check"><input type="checkbox" name="liberado" value="${r.id}" ${r.enabled ? raw('checked') : ''} aria-label="Liberar o desafio para ${r.name}"></td>
-      <td><a class="name" href="/gestao/p/${r.id}">${r.name}</a><br><span class="muted small">${r.email}</span></td>
-      <td>${r.github_user ? html`<a href="https://github.com/${r.github_user}" target="_blank" rel="noopener">${r.github_user}</a>` : html`<span class="muted">—</span>`}</td>
-      <td>${r.repo_url ? ext(r.repo_url) : html`<span class="muted">${r.enabled ? 'Sem repositório' : '—'}</span>`}</td>
+      <td><a class="name" href="/gestao/p/${r.id}">${r.name}</a><br><span class="muted small">${r.email} · <code>${r.code}</code></span></td>
+      <td>${r.file_count > 0
+        ? html`<a href="/gestao/desafio/p/${r.id}"><strong>${r.file_count} ${r.file_count === 1 ? 'arquivo' : 'arquivos'}</strong></a> <span class="muted small">(${r.total_fmt})</span> · <a class="small" href="/gestao/desafio/p/${r.id}/baixar.zip">ZIP</a>`
+        : html`<span class="muted">—</span>`}</td>
+      <td>${ghCell}</td>
       <td>${r.live_url ? ext(r.live_url) : html`<span class="muted">—</span>`}</td>
-      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : r.enabled ? html`<span class="pill">Não enviou</span>` : html`<span class="muted">—</span>`}</td>
-    </tr>`)}</tbody>
+      <td>${r.submitted_at ? html`<span class="pill ok">${brDateTime(r.submitted_at)}</span>` : r.file_count > 0 ? html`<span class="pill prog">Rascunho</span>` : r.enabled ? html`<span class="pill">Não enviou</span>` : html`<span class="muted">—</span>`}</td>
+    </tr>`; })}</tbody>
   </table></div>
   <button class="btn small" type="submit" style="margin-top:.75rem">Salvar liberação</button>
   </form>`),
+  });
+}
+
+function challengeDetailPage({ admin, p, code, sub, files, drafts, summary, ghConfig, msg }) {
+  const flash = {
+    sincronizado: { type: 'ok', text: 'Entrega sincronizada com o GitHub.' },
+    erro_sync: { type: 'error', text: 'Não consegui sincronizar com o GitHub. Veja o detalhe do erro abaixo.' },
+    sem_github: { type: 'warn', text: 'Configure GITHUB_TOKEN e GITHUB_SUBMISSIONS_REPO no servidor para ativar a sincronização.' },
+  }[msg];
+  return page({
+    title: `Entrega · ${p.name}`,
+    body: adminShell(admin, 'desafio', html`
+  <div class="ficha-nav">
+    <a href="/gestao/desafio">Desafio de dezembro</a>
+    <a href="/gestao/p/${p.id}">Ver ficha do participante</a>
+  </div>
+  ${notice(flash)}
+  <div class="page-head">
+    <div>
+      <h1>${p.name} <span class="muted" style="font-weight:400;font-size:1.1rem">(${code})</span></h1>
+      <p class="muted" style="margin:0">${p.email} · ${sub && sub.submitted_at ? `Enviado em ${brDateTime(sub.submitted_at)}` : 'Ainda não clicou em Enviar entrega (rascunho)'}</p>
+    </div>
+    <div class="actions">
+      ${files.length ? html`<a class="btn secondary small" href="/gestao/desafio/p/${p.id}/baixar.zip">Baixar ${code}.zip</a>` : ''}
+      ${sub && sub.repo_url ? html`<a class="btn secondary small" href="${sub.repo_url}" target="_blank" rel="noopener">Abrir no GitHub</a>` : ''}
+      ${ghConfig && ghConfig.configured && files.length ? html`<form method="post" action="/gestao/desafio/p/${p.id}/sincronizar" style="margin:0">
+        <button class="btn small" type="submit">${sub && sub.github_status === 'sincronizado' ? 'Reenviar ao GitHub' : 'Sincronizar no GitHub'}</button>
+      </form>` : ''}
+    </div>
+  </div>
+
+  ${sub && sub.github_error ? html`<div class="notice error"><p><strong>Erro na última sincronização com o GitHub:</strong> ${sub.github_error}</p></div>` : ''}
+
+  <div class="panel">
+    <dl class="kv">
+      <dt>Código anônimo</dt><dd><code>${code}</code></dd>
+      <dt>Status</dt><dd>${sub && sub.submitted_at ? html`<span class="pill ok">Entrega enviada</span> em ${brDateTime(sub.submitted_at)}` : html`<span class="pill prog">Rascunho</span>`}</dd>
+      <dt>GitHub</dt><dd>${sub && sub.github_status === 'sincronizado' && sub.repo_url
+        ? html`<a href="${sub.repo_url}" target="_blank" rel="noopener">${sub.repo_url}</a>${sub.github_commit_sha ? html` <span class="muted small">(commit <code>${sub.github_commit_sha.slice(0, 7)}</code>${sub.github_synced_at ? `, ${brDateTime(sub.github_synced_at)}` : ''})</span>` : ''}`
+        : sub && sub.github_status === 'erro' ? html`<span class="pill danger">Erro</span>` : html`<span class="muted">Não sincronizado</span>`}</dd>
+      <dt>App no ar</dt><dd>${sub && sub.live_url ? html`<a href="${sub.live_url}" target="_blank" rel="noopener">${sub.live_url}</a>` : html`<span class="muted">—</span>`}</dd>
+      <dt>Arquivos</dt><dd>${summary.count} ${summary.count === 1 ? 'arquivo' : 'arquivos'} (${summary.hasProblemBrief ? 'PROBLEM_BRIEF.md ✓' : 'PROBLEM_BRIEF.md faltando'} · ${summary.hasDecisionLog ? 'DECISION_LOG.md ✓' : 'DECISION_LOG.md faltando'} · ${summary.hasAppIndex ? 'app/index.html ✓' : `app/: ${summary.appCount} arquivo(s)`})</dd>
+    </dl>
+  </div>
+
+  <section style="margin-top:1.5rem">
+    <h2>Arquivos enviados</h2>
+    ${files.length
+      ? html`<div class="table-wrap"><table class="data">
+          <thead><tr><th>Caminho</th><th>Tamanho</th><th>Atualizado em</th><th></th></tr></thead>
+          <tbody>${files.map(f => html`<tr>
+            <td><code>${f.path}</code></td>
+            <td class="num">${f.size_fmt}</td>
+            <td>${brDateTime(f.updated_at)}</td>
+            <td><a class="small" href="/gestao/desafio/p/${p.id}/arquivo?path=${encodeURIComponent(f.path)}">Baixar</a></td>
+          </tr>`)}</tbody>
+        </table></div>`
+      : html`<p class="muted">Nenhum arquivo enviado ainda.</p>`}
+  </section>
+
+  ${drafts.problemBrief ? html`<section style="margin-top:1.75rem"><h2>PROBLEM_BRIEF.md</h2><pre class="doc-preview">${drafts.problemBrief}</pre></section>` : ''}
+  ${drafts.decisionLog ? html`<section style="margin-top:1.75rem"><h2>DECISION_LOG.md</h2><pre class="doc-preview">${drafts.decisionLog}</pre></section>` : ''}`),
   });
 }
 
@@ -550,4 +675,4 @@ function configPage({ admin, settings, templates, admins, msg, error }) {
   });
 }
 
-module.exports = { challengeAdminPage, whatsappPage, adminSetupPage, importPage, adminLoginPage, dashboardPage, listPage, fichaPage, newParticipantPage, configPage, STAGES, REFERRALS, STATUS_LABEL, EVENT_LABEL, SETTINGS_FIELDS, medalClass, medalShort };
+module.exports = { challengeAdminPage, challengeDetailPage, whatsappPage, adminSetupPage, importPage, adminLoginPage, dashboardPage, listPage, fichaPage, newParticipantPage, configPage, STAGES, REFERRALS, STATUS_LABEL, EVENT_LABEL, SETTINGS_FIELDS, medalClass, medalShort };
