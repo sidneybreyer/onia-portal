@@ -14,6 +14,9 @@ const U = require('./util');
 const PV = require('./views/participant');
 const AV = require('./views/admin');
 const { importParticipants, readSheet } = require('./importer');
+const CF = require('./challenge-files');
+const GH = require('./challenge-github');
+const { createZip } = require('./zip');
 
 const PROD = process.env.NODE_ENV === 'production';
 const PORT = process.env.PORT || 3000;
@@ -174,20 +177,119 @@ function challengeWindow(settings) {
 
 const getSubmission = pid => db.one('SELECT * FROM challenge_submissions WHERE participant_id=$1 AND challenge=$2', [pid, CHALLENGE]);
 
-// Nome do repositório por código, nunca pelo nome do aluno (a maioria é menor de idade).
+// Nome da pasta do participante por código, nunca pelo nome do aluno (a maioria é menor de idade).
 const repoName = pid => `dez-2026-${String(pid).padStart(3, '0')}`;
 
-// Aceita "usuario", "@usuario" ou o link do perfil. Regras do GitHub: até 39 caracteres, letras, números e hífens isolados.
-function cleanGithubUser(raw) {
-  const v = String(raw || '').trim().replace(/^(https?:\/\/)?(www\.)?github\.com\//i, '').replace(/^@/, '').replace(/\/$/, '');
-  return /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(v) ? v : null;
+const getChallengeFilesMeta = pid => db.many(
+  'SELECT path, size_bytes, updated_at FROM challenge_files WHERE participant_id=$1 AND challenge=$2 ORDER BY path',
+  [pid, CHALLENGE],
+);
+
+const getChallengeFilesFull = pid => db.many(
+  'SELECT path, content, size_bytes, updated_at FROM challenge_files WHERE participant_id=$1 AND challenge=$2 ORDER BY path',
+  [pid, CHALLENGE],
+);
+
+async function getMarkdownDrafts(pid) {
+  const rows = await db.many(
+    `SELECT path, content FROM challenge_files WHERE participant_id=$1 AND challenge=$2 AND path IN ('PROBLEM_BRIEF.md', 'DECISION_LOG.md')`,
+    [pid, CHALLENGE],
+  );
+  const byPath = Object.fromEntries(rows.map(r => [r.path, r.content.toString('utf8')]));
+  return {
+    problemBrief: byPath['PROBLEM_BRIEF.md'] || '',
+    decisionLog: byPath['DECISION_LOG.md'] || '',
+  };
 }
 
-// Só o endereço do repositório: https://github.com/dono/repo, sem .git nem barra no fim.
-function cleanRepo(raw) {
-  const v = U.cleanHttps(raw);
-  const m = v && v.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
-  return m ? `https://github.com/${m[1]}/${m[2]}` : null;
+async function syncParticipantToGithub(pid, liveUrl) {
+  const cfg = GH.getConfig();
+  if (!cfg.configured) return { skipped: true };
+  const files = await getChallengeFilesFull(pid);
+  if (!files.length) return { ok: false, error: 'Nenhum arquivo encontrado para enviar ao GitHub.' };
+  const code = repoName(pid);
+  try {
+    const res = await GH.syncSubmission({ code, files, liveUrl });
+    await db.q(
+      `UPDATE challenge_submissions
+       SET repo_url=$3, github_status='sincronizado', github_commit_sha=$4, github_error=NULL, github_synced_at=now(), updated_at=now()
+       WHERE participant_id=$1 AND challenge=$2`,
+      [pid, CHALLENGE, res.url, res.sha],
+    );
+    return { ok: true, sha: res.sha, url: res.url };
+  } catch (e) {
+    const msg = String(e && e.message || 'Falha ao sincronizar com o GitHub.').slice(0, 400);
+    console.error(`Falha ao sincronizar ${code} no GitHub:`, msg);
+    await db.q(
+      `UPDATE challenge_submissions
+       SET github_status='erro', github_error=$3, updated_at=now()
+       WHERE participant_id=$1 AND challenge=$2`,
+      [pid, CHALLENGE, msg],
+    );
+    return { ok: false, error: msg };
+  }
+}
+
+function sendDownload(res, filePath, buf) {
+  const base = path.posix.basename(filePath).replace(/["\r\n]/g, '_');
+  res.set('Content-Type', 'application/octet-stream');
+  res.set('Content-Disposition', `attachment; filename="${base}"`);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send(buf);
+}
+
+async function getMaterialsMeta() {
+  const rows = await db.many(
+    'SELECT kind, path, size_bytes, updated_at FROM challenge_materials WHERE challenge=$1 ORDER BY kind, path',
+    [CHALLENGE],
+  );
+  const pdfRow = rows.find(r => r.kind === 'pdf') || null;
+  const starter = rows.filter(r => r.kind === 'starter').map(r => ({
+    path: r.path,
+    size_bytes: Number(r.size_bytes),
+    size_fmt: CF.formatBytes(r.size_bytes),
+    updated_at: r.updated_at,
+  }));
+  return {
+    pdf: pdfRow ? { path: pdfRow.path, size_bytes: Number(pdfRow.size_bytes), size_fmt: CF.formatBytes(pdfRow.size_bytes), updated_at: pdfRow.updated_at } : null,
+    starter,
+  };
+}
+
+async function getStarterTemplates() {
+  const rows = await db.many(
+    `SELECT path, content FROM challenge_materials WHERE challenge=$1 AND kind='starter' AND lower(path) IN ('problem_brief.md', 'decision_log.md')`,
+    [CHALLENGE],
+  );
+  const out = { problemBrief: '', decisionLog: '' };
+  for (const r of rows) {
+    if (r.path.toLowerCase() === 'problem_brief.md') out.problemBrief = r.content.toString('utf8');
+    if (r.path.toLowerCase() === 'decision_log.md') out.decisionLog = r.content.toString('utf8');
+  }
+  return out;
+}
+
+function sendPdfInline(res, fileName, buf) {
+  const safe = path.posix.basename(String(fileName || 'enunciado.pdf')).replace(/["\r\n]/g, '_');
+  res.set('Content-Type', 'application/pdf');
+  res.set('Content-Disposition', `inline; filename="${safe}"`);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send(buf);
+}
+
+function sendStarterZip(res, rows) {
+  const zip = createZip(rows.map(r => ({
+    name: `forja-desafio-dezembro/${r.path}`,
+    data: r.content,
+    mtime: r.updated_at,
+  })));
+  res.set('Content-Type', 'application/zip');
+  res.set('Content-Disposition', 'attachment; filename="forja-pasta-inicial.zip"');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send(zip);
 }
 
 // ---------- Ajudantes do participante ----------
@@ -409,42 +511,223 @@ app.post('/meus-dados/senha', requireParticipant(), wrap(async (req, res) => {
 const requireChallenge = (req, res, next) => req.p.challenge_enabled ? next() : res.redirect('/inicio?msg=desafio');
 
 app.get('/desafio', requireParticipant(), requireChallenge, wrap(async (req, res) => {
+  const [settings, sub, files, drafts, materials] = await Promise.all([
+    getSettings(),
+    getSubmission(req.p.id),
+    getChallengeFilesMeta(req.p.id),
+    getMarkdownDrafts(req.p.id),
+    getMaterialsMeta(),
+  ]);
+  const win = challengeWindow(settings);
+  const released = win.state === 'aberto' || win.state === 'encerrado';
+  const templates = win.state === 'aberto' ? await getStarterTemplates() : { problemBrief: '', decisionLog: '' };
+  res.send(PV.challengePage({
+    p: req.p,
+    settings,
+    win,
+    sub,
+    files,
+    drafts,
+    templates,
+    materials: released ? materials : { pdf: null, starter: [] },
+    hasMaterialsScheduled: !!(materials.pdf || materials.starter.length || settings.challenge_packet_url),
+    summary: CF.submissionSummary(files),
+    msg: req.query.msg,
+  }));
+}));
+
+app.get('/desafio/enunciado.pdf', requireParticipant(), requireChallenge, wrap(async (req, res) => {
   const settings = await getSettings();
-  res.send(PV.challengePage({ p: req.p, settings, win: challengeWindow(settings), sub: await getSubmission(req.p.id), msg: req.query.msg }));
+  const win = challengeWindow(settings);
+  if (win.state !== 'aberto' && win.state !== 'encerrado') return res.status(403).send('O enunciado libera quando o desafio abrir.');
+  const pdf = await db.one(`SELECT path, content FROM challenge_materials WHERE challenge=$1 AND kind='pdf' LIMIT 1`, [CHALLENGE]);
+  if (!pdf) return res.status(404).send('Enunciado em PDF não encontrado.');
+  sendPdfInline(res, pdf.path, pdf.content);
+}));
+
+app.get('/desafio/pasta-inicial.zip', requireParticipant(), requireChallenge, wrap(async (req, res) => {
+  const settings = await getSettings();
+  const win = challengeWindow(settings);
+  if (win.state !== 'aberto' && win.state !== 'encerrado') return res.status(403).send('A pasta inicial libera quando o desafio abrir.');
+  const rows = await db.many(`SELECT path, content, updated_at FROM challenge_materials WHERE challenge=$1 AND kind='starter' ORDER BY path`, [CHALLENGE]);
+  if (!rows.length) return res.status(404).send('Pasta inicial não cadastrada.');
+  sendStarterZip(res, rows);
+}));
+
+// Upload de arquivos da entrega (individual, pasta app/ ou pasta do projeto inteiro).
+// Salva em rascunho no banco de dados; a sincronização no GitHub acontece ao clicar em "Enviar entrega".
+app.post('/desafio/arquivos', requireParticipant(), requireChallenge, express.json({ limit: '22mb' }), wrap(async (req, res) => {
+  const p = req.p;
+  const settings = await getSettings();
+  const win = challengeWindow(settings);
+  if (win.state !== 'aberto') return res.status(409).json({ error: 'O desafio não está aberto agora.' });
+
+  const incoming = Array.isArray(req.body && req.body.files) ? req.body.files : [];
+  const replaceApp = !!(req.body && req.body.replaceApp);
+  if (!incoming.length) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
+  if (incoming.length > CF.MAX_FILES) return res.status(400).json({ error: `Envie no máximo ${CF.MAX_FILES} arquivos por vez.` });
+
+  const prepared = new Map();
+  const ignored = [];
+  const errors = [];
+
+  for (const item of incoming) {
+    const check = CF.cleanFilePath(item && item.path);
+    if (check.ignored) { ignored.push(`${item.path} (${check.reason})`); continue; }
+    if (check.error) { errors.push(check.error); continue; }
+    if (typeof item.dataBase64 !== 'string') { errors.push(`Conteúdo inválido em ${check.path}.`); continue; }
+    const buf = Buffer.from(item.dataBase64, 'base64');
+    if (buf.length > CF.MAX_FILE_BYTES) {
+      errors.push(`${check.path} passa do limite de ${CF.formatBytes(CF.MAX_FILE_BYTES)} por arquivo.`);
+      continue;
+    }
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    prepared.set(check.path, { path: check.path, content: buf, size_bytes: buf.length, sha256 });
+  }
+
+  if (errors.length) return res.status(400).json({ error: errors[0], errors, ignored });
+  if (!prepared.size) {
+    return res.status(400).json({
+      error: ignored.length ? 'Todos os arquivos selecionados foram ignorados por serem temporários ou bloqueados.' : 'Nenhum arquivo válido para enviar.',
+      ignored,
+    });
+  }
+
+  const existing = await getChallengeFilesMeta(p.id);
+  const projected = new Map();
+  for (const f of existing) {
+    if (replaceApp && f.path.startsWith('app/')) continue;
+    projected.set(f.path, Number(f.size_bytes));
+  }
+  for (const [k, v] of prepared.entries()) projected.set(k, v.size_bytes);
+
+  if (projected.size > CF.MAX_FILES) {
+    return res.status(400).json({ error: `A entrega pode ter no máximo ${CF.MAX_FILES} arquivos (total ficaria em ${projected.size}).` });
+  }
+  const totalBytes = [...projected.values()].reduce((a, b) => a + b, 0);
+  if (totalBytes > CF.MAX_TOTAL_BYTES) {
+    return res.status(400).json({ error: `O tamanho total dos arquivos passa do limite de ${CF.formatBytes(CF.MAX_TOTAL_BYTES)} (ficaria em ${CF.formatBytes(totalBytes)}).` });
+  }
+
+  await db.tx(async c => {
+    if (replaceApp) {
+      await c.query(`DELETE FROM challenge_files WHERE participant_id=$1 AND challenge=$2 AND path LIKE 'app/%'`, [p.id, CHALLENGE]);
+    }
+    for (const f of prepared.values()) {
+      await c.query(
+        `INSERT INTO challenge_files (participant_id, challenge, path, content, size_bytes, sha256, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,now())
+         ON CONFLICT (participant_id, challenge, path)
+         DO UPDATE SET content=EXCLUDED.content, size_bytes=EXCLUDED.size_bytes, sha256=EXCLUDED.sha256, updated_at=now()`,
+        [p.id, CHALLENGE, f.path, f.content, f.size_bytes, f.sha256],
+      );
+    }
+    await c.query(
+      `INSERT INTO challenge_submissions (participant_id, challenge, enabled, updated_at)
+       VALUES ($1,$2,true,now())
+       ON CONFLICT (participant_id, challenge) DO UPDATE SET updated_at=now()`,
+      [p.id, CHALLENGE],
+    );
+  });
+
+  const files = await getChallengeFilesMeta(p.id);
+  const summary = CF.submissionSummary(files);
+  res.json({
+    ok: true,
+    saved: [...prepared.keys()],
+    ignored,
+    files: files.map(f => ({ path: f.path, size_bytes: f.size_bytes, size_fmt: CF.formatBytes(f.size_bytes) })),
+    summary: {
+      count: summary.count,
+      totalBytes: summary.totalBytes,
+      totalFmt: CF.formatBytes(summary.totalBytes),
+      hasProblemBrief: summary.hasProblemBrief,
+      hasDecisionLog: summary.hasDecisionLog,
+      hasAppIndex: summary.hasAppIndex,
+      appCount: summary.appCount,
+    },
+  });
+}));
+
+app.post('/desafio/arquivos/remover', requireParticipant(), requireChallenge, express.json({ limit: '100kb' }), wrap(async (req, res) => {
+  const p = req.p;
+  const settings = await getSettings();
+  const win = challengeWindow(settings);
+  if (win.state !== 'aberto') return res.status(409).json({ error: 'O desafio não está aberto agora.' });
+
+  if (req.body && req.body.clearApp) {
+    await db.q(`DELETE FROM challenge_files WHERE participant_id=$1 AND challenge=$2 AND path LIKE 'app/%'`, [p.id, CHALLENGE]);
+  } else {
+    const check = CF.cleanFilePath(req.body && req.body.path);
+    if (!check.path) return res.status(400).json({ error: 'Arquivo inválido.' });
+    await db.q('DELETE FROM challenge_files WHERE participant_id=$1 AND challenge=$2 AND path=$3', [p.id, CHALLENGE, check.path]);
+  }
+  const files = await getChallengeFilesMeta(p.id);
+  const summary = CF.submissionSummary(files);
+  res.json({
+    ok: true,
+    files: files.map(f => ({ path: f.path, size_bytes: f.size_bytes, size_fmt: CF.formatBytes(f.size_bytes) })),
+    summary: {
+      count: summary.count,
+      totalBytes: summary.totalBytes,
+      totalFmt: CF.formatBytes(summary.totalBytes),
+      hasProblemBrief: summary.hasProblemBrief,
+      hasDecisionLog: summary.hasDecisionLog,
+      hasAppIndex: summary.hasAppIndex,
+      appCount: summary.appCount,
+    },
+  });
+}));
+
+app.get('/desafio/arquivo', requireParticipant(), requireChallenge, wrap(async (req, res) => {
+  const check = CF.cleanFilePath(req.query.path);
+  if (!check.path) return res.status(400).send('Arquivo inválido.');
+  const f = await db.one('SELECT path, content FROM challenge_files WHERE participant_id=$1 AND challenge=$2 AND path=$3', [req.p.id, CHALLENGE, check.path]);
+  if (!f) return res.status(404).send('Arquivo não encontrado.');
+  sendDownload(res, f.path, f.content);
 }));
 
 // A trava da janela fica aqui, no servidor: o botão desabilitado na página é só conforto.
 app.post('/desafio', requireParticipant(), requireChallenge, wrap(async (req, res) => {
   const p = req.p;
-  const settings = await getSettings();
+  const [settings, sub, files, drafts, materials, templates] = await Promise.all([
+    getSettings(),
+    getSubmission(p.id),
+    getChallengeFilesMeta(p.id),
+    getMarkdownDrafts(p.id),
+    getMaterialsMeta(),
+    getStarterTemplates(),
+  ]);
   const win = challengeWindow(settings);
-  const sub = await getSubmission(p.id);
   if (win.state !== 'aberto') return res.redirect('/desafio?msg=fechado');
-  if (!sub || !sub.repo_url) return res.redirect('/desafio?msg=sem_repo');
   const checked = PV.CHECKLIST.map((_, i) => req.body[`c${i}`] === '1');
   const live = U.cleanHttps(req.body.live_url);
-  const err = e => res.status(400).send(PV.challengePage({ p, settings, win, sub, error: e, form: { live: String(req.body.live_url || ''), checked } }));
-  if (live === null) return err('O link do app no ar não parece válido. Use o endereço completo que começa com https://, como https://seu-usuario.github.io/seu-app.');
+  const summary = CF.submissionSummary(files);
+  const err = e => res.status(400).send(PV.challengePage({
+    p, settings, win, sub, files, drafts, templates, materials, hasMaterialsScheduled: true, summary, error: e,
+    form: { live: String(req.body.live_url || ''), checked },
+  }));
+  if (live === null) return err('O link do app no ar não parece válido. Use o endereço completo que começa com https://, como https://seu-app.netlify.app.');
+  const missing = summary.missing(!!live);
+  if (missing.length) return err(`Antes de enviar, suba os arquivos obrigatórios que faltam: ${missing.join(', ')}.`);
   if (checked.includes(false)) return err('Confirme todos os itens da lista antes de enviar.');
-  await db.q('UPDATE challenge_submissions SET live_url=$3, submitted_at=now(), updated_at=now() WHERE participant_id=$1 AND challenge=$2', [p.id, CHALLENGE, live || null]);
-  await logEvent(p.id, 'desafio_finalizado', 'participante', live ? { texto: live } : {});
-  res.redirect('/desafio?msg=finalizado');
-}));
 
-// O usuário do GitHub pode ser informado antes da abertura: é com ele que a equipe cria o repositório e manda o convite.
-app.post('/desafio/github', requireParticipant(), requireChallenge, wrap(async (req, res) => {
-  const p = req.p;
-  const settings = await getSettings();
-  const win = challengeWindow(settings);
-  if (win.state === 'encerrado') return res.redirect('/desafio?msg=fechado');
-  const user = cleanGithubUser(req.body.github_user);
-  if (!user) {
-    return res.status(400).send(PV.challengePage({ p, settings, win, sub: await getSubmission(p.id), githubError: 'Esse usuário do GitHub não parece válido. Use só o nome de usuário, como aparece em github.com/seu-usuario: letras, números e hífens.', githubValue: String(req.body.github_user || '') }));
-  }
-  await db.q(`INSERT INTO challenge_submissions (participant_id, challenge, github_user) VALUES ($1,$2,$3)
-    ON CONFLICT (participant_id, challenge) DO UPDATE SET github_user=EXCLUDED.github_user, updated_at=now()`, [p.id, CHALLENGE, user]);
-  await logEvent(p.id, 'desafio_github', 'participante', { texto: user });
-  res.redirect('/desafio?msg=github');
+  await db.q(
+    `INSERT INTO challenge_submissions (participant_id, challenge, enabled, live_url, submitted_at, updated_at)
+     VALUES ($1,$2,true,$3,now(),now())
+     ON CONFLICT (participant_id, challenge)
+     DO UPDATE SET live_url=EXCLUDED.live_url, submitted_at=now(), updated_at=now()`,
+    [p.id, CHALLENGE, live || null],
+  );
+  await logEvent(p.id, 'desafio_finalizado', 'participante', {
+    texto: `${files.length} arquivos${live ? ` · ${live}` : ''}`,
+  });
+
+  // Publica automaticamente na pasta anônima do participante dentro do repositório privado da equipe.
+  // Se o GitHub falhar temporariamente, a entrega já ficou salva no banco e a gestão pode reenviar com 1 clique.
+  await syncParticipantToGithub(p.id, live || null);
+
+  res.redirect('/desafio?msg=finalizado');
 }));
 
 // ---------- Gestão ----------
@@ -735,14 +1018,132 @@ app.post('/gestao/importar', requireAdmin, express.raw({ type: 'application/octe
   res.json({ ok: true, created: r.created });
 }));
 
-async function challengeAdmin(req, res, result) {
-  const settings = await getSettings();
-  const rows = await db.many(`SELECT p.id, p.name, p.email, COALESCE(s.enabled, false) AS enabled, s.github_user, s.repo_url, s.live_url, s.submitted_at FROM participants p
-    LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1 WHERE p.active ORDER BY COALESCE(s.enabled, false) DESC, p.name`, [CHALLENGE]);
-  res.send(AV.challengeAdminPage({ admin: req.admin, rows, settings, win: challengeWindow(settings), result, msg: req.query.msg }));
+async function challengeAdmin(req, res, syncSummary) {
+  const [settings, materials, rows] = await Promise.all([
+    getSettings(),
+    getMaterialsMeta(),
+    db.many(
+      `SELECT p.id, p.name, p.email, COALESCE(s.enabled, false) AS enabled,
+              s.repo_url, s.live_url, s.submitted_at, s.github_status, s.github_commit_sha, s.github_error, s.github_synced_at,
+              COALESCE(f.file_count, 0)::int AS file_count, COALESCE(f.total_bytes, 0)::bigint AS total_bytes
+       FROM participants p
+       LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1
+       LEFT JOIN (
+         SELECT participant_id, count(*)::int AS file_count, COALESCE(sum(size_bytes), 0)::bigint AS total_bytes
+         FROM challenge_files WHERE challenge=$1 GROUP BY participant_id
+       ) f ON f.participant_id=p.id
+       WHERE p.active
+       ORDER BY COALESCE(s.enabled, false) DESC, (s.submitted_at IS NOT NULL) DESC, p.name`,
+      [CHALLENGE],
+    ),
+  ]);
+  const enriched = rows.map(r => ({ ...r, code: repoName(r.id), total_fmt: CF.formatBytes(r.total_bytes) }));
+  res.send(AV.challengeAdminPage({
+    admin: req.admin,
+    rows: enriched,
+    settings,
+    materials,
+    win: challengeWindow(settings),
+    ghConfig: GH.getConfig(),
+    syncSummary,
+    msg: req.query.msg,
+  }));
 }
 
 app.get('/gestao/desafio', requireAdmin, wrap((req, res) => challengeAdmin(req, res)));
+
+app.get('/gestao/desafio/materiais/enunciado.pdf', requireAdmin, wrap(async (req, res) => {
+  const pdf = await db.one(`SELECT path, content FROM challenge_materials WHERE challenge=$1 AND kind='pdf' LIMIT 1`, [CHALLENGE]);
+  if (!pdf) return res.status(404).send('Nenhum PDF enviado ainda.');
+  sendPdfInline(res, pdf.path, pdf.content);
+}));
+
+app.get('/gestao/desafio/materiais/pasta-inicial.zip', requireAdmin, wrap(async (req, res) => {
+  const rows = await db.many(`SELECT path, content, updated_at FROM challenge_materials WHERE challenge=$1 AND kind='starter' ORDER BY path`, [CHALLENGE]);
+  if (!rows.length) return res.status(404).send('Nenhum arquivo da pasta inicial enviado ainda.');
+  sendStarterZip(res, rows);
+}));
+
+app.post('/gestao/desafio/materiais/pdf', requireAdmin, express.raw({ type: 'application/pdf', limit: '15mb' }), wrap(async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || req.body.length < 5 || req.body.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    return res.status(400).json({ error: 'Envie um arquivo PDF válido (.pdf).' });
+  }
+  const rawName = String(req.get('X-File-Name') || 'Forja-Desafio-Dezembro.pdf');
+  const safeName = path.posix.basename(rawName.replace(/\\/g, '/')).replace(/[^\w.\- ()]/g, '_').slice(0, 120) || 'enunciado.pdf';
+  const fileName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`;
+  await db.tx(async c => {
+    await c.query(`DELETE FROM challenge_materials WHERE challenge=$1 AND kind='pdf'`, [CHALLENGE]);
+    await c.query(
+      `INSERT INTO challenge_materials (challenge, kind, path, content, size_bytes, updated_at) VALUES ($1,'pdf',$2,$3,$4,now())`,
+      [CHALLENGE, fileName, req.body, req.body.length],
+    );
+  });
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `enviou PDF do desafio (${fileName})`]);
+  const materials = await getMaterialsMeta();
+  res.json({ ok: true, pdf: materials.pdf });
+}));
+
+app.post('/gestao/desafio/materiais/pdf/remover', requireAdmin, wrap(async (req, res) => {
+  await db.q(`DELETE FROM challenge_materials WHERE challenge=$1 AND kind='pdf'`, [CHALLENGE]);
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, 'removeu PDF do desafio']);
+  res.json({ ok: true });
+}));
+
+app.post('/gestao/desafio/materiais/starter', requireAdmin, express.json({ limit: '22mb' }), wrap(async (req, res) => {
+  const incoming = Array.isArray(req.body && req.body.files) ? req.body.files : [];
+  const replaceAll = !!(req.body && req.body.replaceAll);
+  if (!incoming.length) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
+  if (incoming.length > CF.MAX_FILES) return res.status(400).json({ error: `Envie no máximo ${CF.MAX_FILES} arquivos.` });
+
+  const prepared = new Map();
+  const ignored = [];
+  const errors = [];
+  for (const item of incoming) {
+    const check = CF.cleanMaterialPath(item && item.path);
+    if (check.ignored) { ignored.push(`${item.path} (${check.reason})`); continue; }
+    if (check.error) { errors.push(check.error); continue; }
+    if (typeof item.dataBase64 !== 'string') { errors.push(`Conteúdo inválido em ${check.path}.`); continue; }
+    const buf = Buffer.from(item.dataBase64, 'base64');
+    if (buf.length > CF.MAX_FILE_BYTES) { errors.push(`${check.path} passa do limite de ${CF.formatBytes(CF.MAX_FILE_BYTES)}.`); continue; }
+    prepared.set(check.path, { path: check.path, content: buf, size_bytes: buf.length });
+  }
+  if (errors.length) return res.status(400).json({ error: errors[0], errors, ignored });
+  if (!prepared.size) return res.status(400).json({ error: 'Nenhum arquivo válido encontrado.', ignored });
+
+  const existing = replaceAll ? [] : (await getMaterialsMeta()).starter;
+  const projected = new Map(existing.map(f => [f.path, f.size_bytes]));
+  for (const [k, v] of prepared.entries()) projected.set(k, v.size_bytes);
+  if (projected.size > CF.MAX_FILES) return res.status(400).json({ error: `Máximo de ${CF.MAX_FILES} arquivos na pasta inicial.` });
+  const totalBytes = [...projected.values()].reduce((a, b) => a + b, 0);
+  if (totalBytes > CF.MAX_TOTAL_BYTES) return res.status(400).json({ error: `A pasta inicial passa do limite de ${CF.formatBytes(CF.MAX_TOTAL_BYTES)}.` });
+
+  await db.tx(async c => {
+    if (replaceAll) await c.query(`DELETE FROM challenge_materials WHERE challenge=$1 AND kind='starter'`, [CHALLENGE]);
+    for (const f of prepared.values()) {
+      await c.query(
+        `INSERT INTO challenge_materials (challenge, kind, path, content, size_bytes, updated_at)
+         VALUES ($1,'starter',$2,$3,$4,now())
+         ON CONFLICT (challenge, kind, path) DO UPDATE SET content=EXCLUDED.content, size_bytes=EXCLUDED.size_bytes, updated_at=now()`,
+        [CHALLENGE, f.path, f.content, f.size_bytes],
+      );
+    }
+  });
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `atualizou pasta inicial do desafio (${prepared.size} arquivos)`]);
+  const materials = await getMaterialsMeta();
+  res.json({ ok: true, saved: [...prepared.keys()], ignored, starter: materials.starter });
+}));
+
+app.post('/gestao/desafio/materiais/starter/remover', requireAdmin, express.json({ limit: '100kb' }), wrap(async (req, res) => {
+  if (req.body && req.body.clearAll) {
+    await db.q(`DELETE FROM challenge_materials WHERE challenge=$1 AND kind='starter'`, [CHALLENGE]);
+  } else {
+    const check = CF.cleanMaterialPath(req.body && req.body.path);
+    if (!check.path) return res.status(400).json({ error: 'Arquivo inválido.' });
+    await db.q(`DELETE FROM challenge_materials WHERE challenge=$1 AND kind='starter' AND path=$2`, [CHALLENGE, check.path]);
+  }
+  const materials = await getMaterialsMeta();
+  res.json({ ok: true, starter: materials.starter });
+}));
 
 // A lista inteira de marcados vale como a nova liberação: quem estava liberado e ficou sem marca perde o acesso.
 app.post('/gestao/desafio/liberar', requireAdmin, wrap(async (req, res) => {
@@ -763,37 +1164,148 @@ app.post('/gestao/desafio/liberar', requireAdmin, wrap(async (req, res) => {
   res.redirect('/gestao/desafio?msg=liberacao');
 }));
 
-// Entrada do scripts/desafio-github.js: e-mail, usuário do GitHub e nome do repositório, separados por tabulação.
-app.get('/gestao/desafio/github.tsv', requireAdmin, wrap(async (req, res) => {
-  const rows = await db.many(`SELECT p.id, p.email, s.github_user FROM participants p JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1
-    WHERE p.active AND s.enabled AND s.github_user IS NOT NULL ORDER BY p.id`, [CHALLENGE]);
-  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `baixou ${rows.length} usuários do GitHub`]);
-  res.set('Content-Type', 'text/tab-separated-values; charset=utf-8');
-  res.set('Content-Disposition', 'attachment; filename="desafio-github.tsv"');
-  res.set('Cache-Control', 'no-store');
-  res.send(['email\tgithub\trepositorio', ...rows.map(r => `${r.email}\t${r.github_user}\t${repoName(r.id)}`)].join('\n') + '\n');
+app.get('/gestao/desafio/p/:id', requireAdmin, wrap(async (req, res) => {
+  const p = await loadParticipant(req, res); if (!p) return;
+  const [sub, files, drafts] = await Promise.all([
+    getSubmission(p.id),
+    getChallengeFilesMeta(p.id),
+    getMarkdownDrafts(p.id),
+  ]);
+  await db.q('INSERT INTO audit (admin_email, action, participant_id) VALUES ($1,$2,$3)', [req.admin.email, 'desafio_entrega_aberta', p.id]);
+  res.send(AV.challengeDetailPage({
+    admin: req.admin,
+    p,
+    code: repoName(p.id),
+    sub,
+    files: files.map(f => ({ ...f, size_fmt: CF.formatBytes(f.size_bytes) })),
+    drafts,
+    summary: CF.submissionSummary(files),
+    ghConfig: GH.getConfig(),
+    msg: req.query.msg,
+  }));
 }));
 
-// Uma linha por participante: e-mail e link do repositório, separados por espaço, vírgula, ponto e vírgula ou tabulação.
-app.post('/gestao/desafio/repositorios', requireAdmin, wrap(async (req, res) => {
-  const lines = String(req.body.linhas || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 500);
-  const errors = [];
+app.get('/gestao/desafio/p/:id/arquivo', requireAdmin, wrap(async (req, res) => {
+  const p = await loadParticipant(req, res); if (!p) return;
+  const check = CF.cleanFilePath(req.query.path);
+  if (!check.path) return res.status(400).send('Arquivo inválido.');
+  const f = await db.one('SELECT path, content FROM challenge_files WHERE participant_id=$1 AND challenge=$2 AND path=$3', [p.id, CHALLENGE, check.path]);
+  if (!f) return res.status(404).send('Arquivo não encontrado.');
+  sendDownload(res, f.path, f.content);
+}));
+
+app.get('/gestao/desafio/p/:id/baixar.zip', requireAdmin, wrap(async (req, res) => {
+  const p = await loadParticipant(req, res); if (!p) return;
+  const files = await getChallengeFilesFull(p.id);
+  if (!files.length) return res.status(404).send('Este participante ainda não enviou arquivos.');
+  const code = repoName(p.id);
+  const zip = createZip(files.map(f => ({ name: `${code}/${f.path}`, data: f.content, mtime: f.updated_at })));
+  await db.q('INSERT INTO audit (admin_email, action, participant_id) VALUES ($1,$2,$3)', [req.admin.email, `baixou zip ${code}`, p.id]);
+  res.set('Content-Type', 'application/zip');
+  res.set('Content-Disposition', `attachment; filename="${code}.zip"`);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send(zip);
+}));
+
+app.get('/gestao/desafio/mapa.csv', requireAdmin, wrap(async (req, res) => {
+  const rows = await db.many(
+    `SELECT p.id, p.name, p.email, p.phone, COALESCE(s.enabled, false) AS enabled,
+            s.repo_url, s.live_url, s.submitted_at, s.github_status,
+            COALESCE(f.file_count, 0)::int AS file_count
+     FROM participants p
+     LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$1
+     LEFT JOIN (
+       SELECT participant_id, count(*)::int AS file_count
+       FROM challenge_files WHERE challenge=$1 GROUP BY participant_id
+     ) f ON f.participant_id=p.id
+     WHERE p.active AND (COALESCE(s.enabled, false) OR f.file_count > 0 OR s.submitted_at IS NOT NULL)
+     ORDER BY p.id`,
+    [CHALLENGE],
+  );
+  const csvCell = v => {
+    const s = String(v === null || v === undefined ? '' : v);
+    const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    return /[",\r\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
+  };
+  const header = ['codigo', 'nome', 'email', 'whatsapp', 'liberado', 'arquivos', 'enviado_em', 'github_status', 'github_url', 'app_no_ar'];
+  const lines = [
+    header.join(','),
+    ...rows.map(r => [
+      repoName(r.id),
+      r.name,
+      r.email,
+      U.formatPhone(r.phone),
+      r.enabled ? 'sim' : 'nao',
+      r.file_count,
+      r.submitted_at ? U.brDateTime(r.submitted_at) : '',
+      r.github_status || '',
+      r.repo_url || '',
+      r.live_url || '',
+    ].map(csvCell).join(',')),
+  ];
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `baixou mapa CSV do desafio (${rows.length} linhas)`]);
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="${CHALLENGE}-mapa-${U.todayInBrazil()}.csv"`);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send('\ufeff' + lines.join('\r\n') + '\r\n');
+}));
+
+app.get('/gestao/desafio/exportar.zip', requireAdmin, wrap(async (req, res) => {
+  const includeDrafts = req.query.rascunhos === '1';
+  const rows = await db.many(
+    `SELECT f.participant_id, f.path, f.content, f.updated_at
+     FROM challenge_files f
+     JOIN participants p ON p.id=f.participant_id
+     LEFT JOIN challenge_submissions s ON s.participant_id=f.participant_id AND s.challenge=f.challenge
+     WHERE f.challenge=$1 AND p.active ${includeDrafts ? '' : 'AND s.submitted_at IS NOT NULL'}
+     ORDER BY f.participant_id, f.path`,
+    [CHALLENGE],
+  );
+  const zip = createZip(rows.map(r => ({
+    name: `${repoName(r.participant_id)}/${r.path}`,
+    data: r.content,
+    mtime: r.updated_at,
+  })));
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `exportou zip do desafio (${rows.length} arquivos)`]);
+  res.set('Content-Type', 'application/zip');
+  res.set('Content-Disposition', `attachment; filename="${CHALLENGE}-${U.todayInBrazil()}.zip"`);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send(zip);
+}));
+
+app.post('/gestao/desafio/p/:id/sincronizar', requireAdmin, wrap(async (req, res) => {
+  const p = await loadParticipant(req, res); if (!p) return;
+  const sub = await getSubmission(p.id);
+  const result = await syncParticipantToGithub(p.id, sub && sub.live_url);
+  await db.q('INSERT INTO audit (admin_email, action, participant_id) VALUES ($1,$2,$3)', [req.admin.email, `sincronizou ${repoName(p.id)} no GitHub`, p.id]);
+  const msg = result.skipped ? 'sem_github' : result.ok ? 'sincronizado' : 'erro_sync';
+  const back = req.body.voltar === 'lista' ? `/gestao/desafio?msg=${msg}` : `/gestao/desafio/p/${p.id}?msg=${msg}`;
+  res.redirect(back);
+}));
+
+app.post('/gestao/desafio/sincronizar-pendentes', requireAdmin, wrap(async (req, res) => {
+  const cfg = GH.getConfig();
+  if (!cfg.configured) return res.redirect('/gestao/desafio?msg=sem_github');
+  const pending = await db.many(
+    `SELECT s.participant_id, s.live_url FROM challenge_submissions s
+     JOIN participants p ON p.id=s.participant_id
+     WHERE s.challenge=$1 AND p.active AND s.submitted_at IS NOT NULL
+       AND COALESCE(s.github_status, '') <> 'sincronizado'
+     ORDER BY s.submitted_at`,
+    [CHALLENGE],
+  );
   let ok = 0;
-  for (const [i, line] of lines.entries()) {
-    const [email, url, extra] = line.split(/[\s,;]+/);
-    const p = email && await db.one(`SELECT p.id, COALESCE(s.enabled, false) AS enabled FROM participants p
-      LEFT JOIN challenge_submissions s ON s.participant_id=p.id AND s.challenge=$2 WHERE p.email=$1`, [email.toLowerCase(), CHALLENGE]);
-    const repo = cleanRepo(url);
-    if (!p) { errors.push(`Linha ${i + 1}: nenhum participante com o e-mail ${email}.`); continue; }
-    if (!p.enabled) { errors.push(`Linha ${i + 1}: ${email} não está liberado para o desafio. Libere na tabela antes de cadastrar o repositório.`); continue; }
-    if (!repo || extra) { errors.push(`Linha ${i + 1}: o link precisa ser https://github.com/dono/repositorio.`); continue; }
-    await db.q(`INSERT INTO challenge_submissions (participant_id, challenge, repo_url) VALUES ($1,$2,$3)
-      ON CONFLICT (participant_id, challenge) DO UPDATE SET repo_url=EXCLUDED.repo_url, updated_at=now()`, [p.id, CHALLENGE, repo]);
-    await logEvent(p.id, 'desafio_repositorio', req.admin.name, { texto: repo });
-    ok++;
+  const errors = [];
+  for (const row of pending) {
+    const r = await syncParticipantToGithub(row.participant_id, row.live_url);
+    if (r.ok) ok++;
+    else errors.push(`${repoName(row.participant_id)}: ${r.error}`);
   }
-  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `cadastrou ${ok} repositórios do desafio`]);
-  await challengeAdmin(req, res, { ok, errors, linhas: errors.length ? req.body.linhas : '' });
+  await db.q('INSERT INTO audit (admin_email, action) VALUES ($1,$2)', [req.admin.email, `sincronizou ${ok} entregas no GitHub`]);
+  await challengeAdmin(req, res, { ok, total: pending.length, errors });
 }));
 
 app.get('/gestao/configuracoes', requireAdmin, wrap(async (req, res) => {

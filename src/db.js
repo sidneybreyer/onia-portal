@@ -114,8 +114,35 @@ CREATE TABLE IF NOT EXISTS challenge_submissions (
   repo_url TEXT,
   live_url TEXT,
   submitted_at TIMESTAMPTZ,
+  github_status TEXT,
+  github_commit_sha TEXT,
+  github_error TEXT,
+  github_synced_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (participant_id, challenge)
+);
+ALTER TABLE challenge_submissions ADD COLUMN IF NOT EXISTS github_status TEXT;
+ALTER TABLE challenge_submissions ADD COLUMN IF NOT EXISTS github_commit_sha TEXT;
+ALTER TABLE challenge_submissions ADD COLUMN IF NOT EXISTS github_error TEXT;
+ALTER TABLE challenge_submissions ADD COLUMN IF NOT EXISTS github_synced_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS challenge_files (
+  participant_id INT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+  challenge TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content BYTEA NOT NULL,
+  size_bytes INT NOT NULL,
+  sha256 TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (participant_id, challenge, path)
+);
+CREATE TABLE IF NOT EXISTS challenge_materials (
+  challenge TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content BYTEA NOT NULL,
+  size_bytes INT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (challenge, kind, path)
 );
 CREATE TABLE IF NOT EXISTS audit (
   id SERIAL PRIMARY KEY,

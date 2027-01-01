@@ -2,6 +2,7 @@
 const { html, raw } = require('../html');
 const { page, participantShell, notice, MARK } = require('./layout');
 const F = require('../form');
+const CF = require('../challenge-files');
 const { NAME } = require('../brand');
 const { UFS, formatPhone, firstName, brDate, brDateTime, ageOn, isoDate } = require('../util');
 
@@ -417,11 +418,11 @@ function myDataPage({ p, msg, error }) {
 // Lista de verificação final do enunciado (capítulo 6). Todos os itens são obrigatórios para enviar.
 const CHECKLIST = [
   html`<code>PROBLEM_BRIEF.md</code> está preenchido com as minhas palavras: por que escolhi este problema primeiro, 1 ou 2 informações que ainda faltam do cliente, pelo menos 2 itens fora do escopo e os sinais de sucesso.`,
-  html`<code>DECISION_LOG.md</code> tem pelo menos 3 registros em ordem cronológica, com data e hora, só com fatos e sem autoelogio, e a seção final sobre o que a Dona Lúcia e o Carlos já podem usar amanhã e o que ainda não.`,
+  html`<code>DECISION_LOG.md</code> tem pelo menos 3 registros em ordem cronológica, com data e hora, só com fatos e sem autoelogio, e a seção final “Pronto para Amanhã?” (o que a Dona Lúcia e o Carlos já podem usar amanhã e o que ainda não).`,
   html`<code>app/index.html</code> abre numa janela nova do navegador e o fluxo principal funciona. Se algo quebrou na última edição, registrei no <code>DECISION_LOG.md</code> quando acontece e o que tentei.`,
-  html`Se o meu app usa build ou servidor (React, Next.js, Python etc.), o link do app no ar está preenchido abaixo e testado numa janela anônima.`,
-  html`Os nomes dos arquivos estão exatos (<code>PROBLEM_BRIEF.md</code>, <code>DECISION_LOG.md</code>, <code>app/index.html</code>) e não sobrou arquivo temporário no repositório.`,
-  html`Não há dado pessoal (nome completo, e-mail, telefone, CPF, escola) nem chave de API ou senha em nenhum arquivo do repositório.`,
+  html`Se o meu app usa build ou servidor (React, Next.js, Python etc.), o link do app no ar está preenchido acima e testado numa janela anônima.`,
+  html`Os nomes dos arquivos estão corretos (<code>PROBLEM_BRIEF.md</code>, <code>DECISION_LOG.md</code>, <code>app/index.html</code>) e não sobrou arquivo temporário na entrega.`,
+  html`Não há dado pessoal (nome completo, e-mail, telefone, CPF, escola) nem chave de API ou senha em nenhum arquivo enviado.`,
 ];
 
 function windowText(win) {
@@ -435,23 +436,29 @@ function windowText(win) {
 }
 
 const CHALLENGE_MESSAGES = {
-  finalizado: { type: 'ok', text: 'Entrega enviada. Até o encerramento, você ainda pode atualizar o repositório e enviar de novo.' },
+  finalizado: { type: 'ok', text: 'Entrega enviada! Seus arquivos foram registrados. Até o encerramento, você ainda pode atualizar os arquivos e enviar de novo.' },
   fechado: { type: 'warn', text: 'O desafio não está aberto agora, por isso a entrega não foi registrada.' },
-  sem_repo: { type: 'warn', text: 'Seu repositório ainda não foi cadastrado. Fale com a equipe.' },
-  github: { type: 'ok', text: 'Usuário do GitHub salvo. A equipe cria o seu repositório e manda o convite para a sua conta do GitHub.' },
 };
 
-function challengePage({ p, settings, win, sub, msg, error, form, githubError, githubValue }) {
-  const repo = sub && sub.repo_url;
+function challengePage({ p, settings, win, sub, files = [], drafts = {}, templates = {}, materials = { pdf: null, starter: [] }, hasMaterialsScheduled = false, summary, msg, error, form }) {
   const open = win.state === 'aberto';
-  const canSubmit = open && !!repo;
+  const released = win.state === 'aberto' || win.state === 'encerrado';
   const live = form ? form.live : (sub && sub.live_url) || '';
   const checked = i => form ? form.checked[i] : false;
-  const dis = canSubmit ? '' : raw('disabled');
-  const ghUser = sub && sub.github_user;
-  const contact = settings.program_contact ? html`: <strong>${settings.program_contact}</strong>` : ' pelo grupo do programa';
+  const sum = summary || CF.submissionSummary(files);
+  const missing = sum.missing(!!live.trim());
+  const canSubmit = open && missing.length === 0;
+  const dis = open ? '' : raw('disabled');
+  const pbFile = files.find(f => f.path === 'PROBLEM_BRIEF.md');
+  const dlFile = files.find(f => f.path === 'DECISION_LOG.md');
+  const appFiles = files.filter(f => f.path.startsWith('app/'));
+  const filesJson = files.map(f => ({ path: f.path, size_bytes: Number(f.size_bytes), size_fmt: CF.formatBytes(f.size_bytes) }));
+  const packetHref = released ? (materials.pdf ? '/desafio/enunciado.pdf' : settings.challenge_packet_url || '') : '';
+  const hasStarter = released && materials.starter && materials.starter.length > 0;
+
   return page({
     title: 'Desafio de dezembro',
+    scripts: open ? ['challenge.js'] : [],
     body: participantShell(p, 'desafio', html`
   ${notice(msg && CHALLENGE_MESSAGES[msg])}
   <div class="hello"><h1>Desafio de dezembro</h1>
@@ -461,73 +468,111 @@ function challengePage({ p, settings, win, sub, msg, error, form, githubError, g
   <div class="status-card">
     <h2>${{ sem_data: 'Datas a definir', antes: 'Ainda não abriu', aberto: 'Aberto', encerrado: 'Encerrado' }[win.state]}
       ${sub && sub.submitted_at ? html` <span class="pill ok">Entrega enviada</span>` : ''}</h2>
-    <p class="muted">${windowText(win)}${open ? ' Envie os arquivos ao repositório pelo menos 30 minutos antes: no encerramento, o repositório e o botão Enviar entrega travam sozinhos.' : ''}</p>
+    <p class="muted">${windowText(win)}${open ? ' Suba os arquivos e clique em Enviar entrega pelo menos 30 minutos antes: no encerramento, o envio trava sozinho.' : ''}</p>
     ${sub && sub.submitted_at ? html`<p class="small">Último envio em ${brDateTime(sub.submitted_at)}.</p>` : ''}
-    ${settings.challenge_packet_url ? html`<a class="btn secondary" href="${settings.challenge_packet_url}" target="_blank" rel="noopener">Abrir o enunciado</a>
-      <p class="small muted" style="margin-top:.6rem">O enunciado é a única referência oficial do desafio.</p>` : ''}
+    ${released && (packetHref || hasStarter) ? html`<div class="upload-actions" style="margin-top:.25rem">
+      ${packetHref ? html`<a class="btn secondary" href="${packetHref}" target="_blank" rel="noopener">Abrir o enunciado (PDF)</a>` : ''}
+      ${hasStarter ? html`<a class="btn secondary" href="/desafio/pasta-inicial.zip">Baixar pasta inicial (.zip)</a>` : ''}
+    </div>
+    <p class="small muted" style="margin-top:.6rem">O enunciado é a única referência oficial do desafio.${hasStarter ? ' A pasta inicial já traz os modelos de PROBLEM_BRIEF.md, DECISION_LOG.md e app/index.html.' : ''}</p>`
+    : (!released && hasMaterialsScheduled ? html`<p class="small muted" style="margin-top:.4rem">O enunciado e a pasta inicial aparecem aqui automaticamente quando o desafio abrir.</p>` : '')}
   </div>
 
-  <section>
-    <h2>Seu repositório</h2>
-    ${repo
-      ? html`<p><a class="repo-link" href="${repo}" target="_blank" rel="noopener">${repo}</a></p>
-        <p class="muted small">É um repositório privado no GitHub, só seu. Para abrir, entre no GitHub. É avaliado só o que estiver no branch <code>main</code> dele no encerramento, mais o link do app no ar, se você informar. Arquivos que ficaram só no seu computador não são vistos.</p>`
-      : html`<div class="notice warn"><p>${ghUser
-        ? html`Seu repositório ainda não foi criado. Ele aparece aqui antes da abertura do desafio. Se não aparecer, fale com a equipe${contact}.`
-        : 'Para receber o seu repositório, informe abaixo o seu usuário do GitHub.'}</p></div>`}
-    <h3>Seu usuário do GitHub</h3>
-    <p class="muted small">O repositório é privado: só abre para a sua conta do GitHub. Se ainda não tem conta, crie uma gratuita em <a href="https://github.com/signup" target="_blank" rel="noopener">github.com/signup</a>; o usuário não precisa ser o seu nome. Depois que a equipe criar o repositório, chega um convite no e-mail da sua conta do GitHub e em <a href="https://github.com/notifications" target="_blank" rel="noopener">github.com/notifications</a>. Aceite em até 7 dias.</p>
-    ${githubError ? html`<div class="notice error" role="alert"><p>${githubError}</p></div>` : ''}
-    <form method="post" action="/desafio/github" novalidate>
-      <div class="field">
-        <label for="github_user">Usuário do GitHub</label>
-        <input id="github_user" name="github_user" type="text" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="seu-usuario" value="${githubValue !== undefined ? githubValue : ghUser || ''}" ${win.state === 'encerrado' ? raw('disabled') : ''}>
-      </div>
-      ${win.state === 'encerrado' ? '' : html`<button class="btn secondary" type="submit">${ghUser ? 'Trocar usuário' : 'Salvar usuário'}</button>`}
-      ${ghUser && repo ? html`<p class="small muted" style="margin-top:.6rem">Se trocar o usuário depois de o repositório existir, avise a equipe para reenviar o convite.</p>` : ''}
-    </form>
-  </section>
+  <section id="challenge-upload" data-open="${open ? '1' : '0'}">
+    <h2>Seus arquivos da entrega</h2>
+    <p class="muted">Você não precisa criar conta no GitHub nem usar Git. Envie os seus arquivos direto por aqui — eles ficam salvos como rascunho e você pode atualizar quantas vezes quiser até o encerramento.</p>
+    <div id="upload-status" aria-live="polite"></div>
 
-  <section>
-    <h2>O que entregar</h2>
-    <pre class="tree">seu-repositorio/
-├── PROBLEM_BRIEF.md
-├── DECISION_LOG.md
-└── app/
-    └── index.html</pre>
-    <ul>
-      <li><code>PROBLEM_BRIEF.md</code>: as 5 partes da análise do problema, escritas por você antes de pedir código à IA.</li>
-      <li><code>DECISION_LOG.md</code>: o registro das suas decisões em ordem cronológica e a seção final sobre os limites do app.</li>
-      <li><code>app/index.html</code>: o app web, que abre com dois cliques no navegador, sem instalar nada. Arquivos de CSS, JavaScript ou imagens também ficam em <code>app/</code>.</li>
-    </ul>
-    <p class="muted small">Não envie dados pessoais, chaves de API, senhas, arquivos temporários nem conversas exportadas da IA.</p>
-    <details class="inline"><summary>Como enviar os arquivos ao repositório</summary>
-      <p><strong>Pelo navegador, sem instalar o Git</strong> (cerca de 3 minutos):</p>
-      <ol>
-        <li>Aceite o convite do GitHub, abra o link do seu repositório acima e entre com a sua conta.</li>
-        <li>Clique em <code>PROBLEM_BRIEF.md</code>, no lápis (Edit), cole o seu texto e clique em <strong>Commit changes</strong>. Faça o mesmo com <code>DECISION_LOG.md</code>.</li>
-        <li>Clique na pasta <code>app/</code>, em <strong>Add file</strong> e em <strong>Upload files</strong>. Arraste o <code>index.html</code> (e outros arquivos do app) e clique em <strong>Commit changes</strong>.</li>
-        <li>Recarregue a página do repositório e confira se cada arquivo abre.</li>
-      </ol>
-      <p><strong>Com o Git no seu computador:</strong></p>
-      <pre class="tree">git clone ENDERECO_DO_SEU_REPOSITORIO
-cd PASTA_DO_REPOSITORIO
-git add PROBLEM_BRIEF.md DECISION_LOG.md app/
-git commit -m "Entrega do desafio de dezembro"
-git push origin main</pre>
-      <p class="muted small">Os dois jeitos dão o mesmo resultado e valem o mesmo.</p>
-    </details>
+    <div class="upload-card">
+      <div class="upload-head">
+        <div>
+          <h3>1. <code>PROBLEM_BRIEF.md</code></h3>
+          <p class="muted small" style="margin:0">As 5 partes da análise do problema, escritas por você antes de pedir código à IA.</p>
+        </div>
+        <span class="pill ${pbFile ? 'ok' : 'warn'}" id="pill-problem">${pbFile ? `Enviado · ${CF.formatBytes(pbFile.size_bytes)}` : 'Pendente'}</span>
+      </div>
+      <div class="upload-actions">
+        ${open ? html`<label class="btn secondary small file-btn">Enviar arquivo (.md ou .txt)<input type="file" id="file-problem" accept=".md,.txt,text/markdown,text/plain"></label>` : ''}
+        <a class="btn quiet small" id="dl-problem" href="/desafio/arquivo?path=PROBLEM_BRIEF.md" ${pbFile ? '' : raw('hidden')}>Baixar arquivo enviado</a>
+      </div>
+      ${open ? html`<details class="inline" style="margin-top:.5rem"><summary>Ou escrever / colar o texto aqui</summary>
+        <div class="field" style="margin-bottom:.6rem"><label class="sr-only" for="text-problem">Conteúdo de PROBLEM_BRIEF.md</label>
+          <textarea id="text-problem" style="min-height:160px" placeholder="Cole ou escreva aqui o seu PROBLEM_BRIEF.md">${drafts.problemBrief || ''}</textarea></div>
+        <div class="upload-actions">
+          <button class="btn secondary small" type="button" data-save-doc="PROBLEM_BRIEF.md">Salvar PROBLEM_BRIEF.md</button>
+          ${templates.problemBrief ? html`<button class="btn quiet small" type="button" data-load-template="problemBrief">Carregar modelo</button>` : ''}
+        </div>
+      </details>` : ''}
+    </div>
+
+    <div class="upload-card">
+      <div class="upload-head">
+        <div>
+          <h3>2. <code>DECISION_LOG.md</code></h3>
+          <p class="muted small" style="margin:0">O registro das suas decisões em ordem cronológica e os limites do app.</p>
+        </div>
+        <span class="pill ${dlFile ? 'ok' : 'warn'}" id="pill-decision">${dlFile ? `Enviado · ${CF.formatBytes(dlFile.size_bytes)}` : 'Pendente'}</span>
+      </div>
+      <div class="upload-actions">
+        ${open ? html`<label class="btn secondary small file-btn">Enviar arquivo (.md ou .txt)<input type="file" id="file-decision" accept=".md,.txt,text/markdown,text/plain"></label>` : ''}
+        <a class="btn quiet small" id="dl-decision" href="/desafio/arquivo?path=DECISION_LOG.md" ${dlFile ? '' : raw('hidden')}>Baixar arquivo enviado</a>
+      </div>
+      ${open ? html`<details class="inline" style="margin-top:.5rem"><summary>Ou escrever / colar o texto aqui</summary>
+        <div class="field" style="margin-bottom:.6rem"><label class="sr-only" for="text-decision">Conteúdo de DECISION_LOG.md</label>
+          <textarea id="text-decision" style="min-height:160px" placeholder="Cole ou escreva aqui o seu DECISION_LOG.md">${drafts.decisionLog || ''}</textarea></div>
+        <div class="upload-actions">
+          <button class="btn secondary small" type="button" data-save-doc="DECISION_LOG.md">Salvar DECISION_LOG.md</button>
+          ${templates.decisionLog ? html`<button class="btn quiet small" type="button" data-load-template="decisionLog">Carregar modelo</button>` : ''}
+        </div>
+      </details>` : ''}
+    </div>
+
+    <div class="upload-card">
+      <div class="upload-head">
+        <div>
+          <h3>3. Pasta <code>app/</code> (seu aplicativo)</h3>
+          <p class="muted small" style="margin:0">Envie a pasta do seu app (com <code>index.html</code>, CSS, JS e imagens) ou adicione arquivos soltos.</p>
+        </div>
+        <span class="pill ${sum.hasAppIndex ? 'ok' : 'warn'}" id="pill-app">${sum.hasAppIndex
+          ? `${appFiles.length} ${appFiles.length === 1 ? 'arquivo' : 'arquivos'} · index.html ok`
+          : appFiles.length ? `${appFiles.length} arquivo(s) · falta index.html` : 'Pendente'}</span>
+      </div>
+      ${open ? html`<div class="dropzone" id="dropzone">
+        <p style="margin:0 0 .65rem"><strong>Arraste a pasta ou os arquivos para cá</strong> ou escolha abaixo:</p>
+        <div class="upload-actions">
+          <label class="btn secondary small file-btn">Enviar pasta inteira<input type="file" id="file-folder" webkitdirectory multiple></label>
+          <label class="btn secondary small file-btn">Adicionar arquivos<input type="file" id="file-app" multiple></label>
+          <button class="btn quiet small" type="button" id="clear-app" ${appFiles.length ? '' : raw('hidden')}>Limpar pasta app/</button>
+        </div>
+        <p class="muted small" style="margin:.6rem 0 0">Dica: se você enviar a pasta inteira do projeto (com <code>PROBLEM_BRIEF.md</code>, <code>DECISION_LOG.md</code> e <code>app/</code>), o portal organiza tudo nos lugares certos. Limite: 15 MB no total.</p>
+      </div>` : ''}
+      <div id="app-file-list">
+        ${appFiles.length ? html`<ul class="file-list">${appFiles.map(f => html`<li>
+          <a href="/desafio/arquivo?path=${encodeURIComponent(f.path)}" class="file-name"><code>${f.path}</code></a>
+          <span class="file-meta"><span class="muted small num">${CF.formatBytes(f.size_bytes)}</span>${open ? html`<button type="button" class="btn quiet small" data-remove-path="${f.path}">Remover</button>` : ''}</span>
+        </li>`)}</ul>
+        <p class="muted small" style="margin:.4rem 0 0">Total na entrega: ${sum.count} ${sum.count === 1 ? 'arquivo' : 'arquivos'} (${CF.formatBytes(sum.totalBytes)} de 15 MB).</p>`
+        : html`<p class="muted small" style="margin:.5rem 0 0">Nenhum arquivo em <code>app/</code> ainda.</p>`}
+      </div>
+    </div>
+
+    <p class="muted small">Não envie dados pessoais, chaves de API, senhas, arquivos temporários (<code>node_modules</code>, <code>.env</code>) nem conversas exportadas da IA.</p>
+    <script type="application/json" id="challenge-files-data">${raw(JSON.stringify(filesJson).replace(/</g, '\\u003c'))}</script>
+    ${open && (templates.problemBrief || templates.decisionLog) ? html`<script type="application/json" id="challenge-templates-data">${raw(JSON.stringify(templates).replace(/</g, '\\u003c'))}</script>` : ''}
   </section>
 
   <section>
     <h2>Enviar a entrega</h2>
-    <p class="muted">Colocar os arquivos no GitHub não basta: a entrega só conta depois que você clica em <strong>Enviar entrega</strong>, aqui, antes do encerramento.</p>
+    <p class="muted">Subir os arquivos acima salva um rascunho. A entrega só conta depois que você confirma a lista abaixo e clica em <strong>Enviar entrega</strong> antes do encerramento.</p>
     ${error ? html`<div class="notice error" role="alert"><p>${error}</p></div>` : ''}
-    ${!open ? html`<div class="notice warn"><p>${win.state === 'encerrado' ? 'O desafio foi encerrado. A página fica só para consulta.' : 'O botão Enviar entrega libera quando o desafio abrir.'}</p></div>` : ''}
+    ${!open ? html`<div class="notice warn"><p>${win.state === 'encerrado' ? 'O desafio foi encerrado. A página fica só para consulta.' : 'O envio de arquivos e o botão Enviar entrega liberam quando o desafio abrir.'}</p></div>` : ''}
+    <div class="notice warn" id="missing-files-box" ${open && missing.length ? '' : raw('hidden')}>
+      ${open && missing.length ? html`<p><strong>Antes de enviar, suba os arquivos que faltam:</strong> ${missing.map((m, i) => html`${i ? ', ' : ''}<code>${m}</code>`)}.</p>` : ''}
+    </div>
     <form method="post" action="/desafio" novalidate>
       <div class="field">
         <label for="live_url">Link do app no ar <span class="req">(opcional)</span></label>
-        <span class="help" id="live-help">Obrigatório só se o seu app precisa de build ou servidor. Para um <code>app/index.html</code> que abre direto no navegador, deixe em branco. Se publicar (GitHub Pages, Netlify Drop, Vercel etc.), abra o link numa janela anônima para conferir que carrega sem login nem erro.</span>
+        <span class="help" id="live-help">Obrigatório só se o seu app precisa de build ou servidor (React, Next.js, Python etc.). Para um <code>app/index.html</code> que abre direto no navegador, deixe em branco. Se publicar (Netlify Drop, Vercel, GitHub Pages etc.), teste o link numa janela anônima.</span>
         <input id="live_url" name="live_url" type="url" inputmode="url" maxlength="500" placeholder="https://" value="${live}" aria-describedby="live-help" ${dis}>
       </div>
       <fieldset class="field">
@@ -536,8 +581,8 @@ git push origin main</pre>
           ${CHECKLIST.map((item, i) => html`<label class="choice"><input type="checkbox" name="c${i}" value="1" ${checked(i) ? raw('checked') : ''} ${dis}> <span>${item}</span></label>`)}
         </div>
       </fieldset>
-      <button class="btn" type="submit" ${dis}>${sub && sub.submitted_at ? 'Enviar de novo' : 'Enviar entrega'}</button>
-      ${open ? html`<p class="small muted" style="margin-top:.6rem">Até o encerramento, você pode atualizar o repositório e enviar de novo. Vale o último envio.</p>` : ''}
+      <button class="btn" id="submit-btn" type="submit" ${canSubmit ? '' : raw('disabled')}>${sub && sub.submitted_at ? 'Enviar de novo' : 'Enviar entrega'}</button>
+      ${open ? html`<p class="small muted" style="margin-top:.6rem">Até o encerramento, você pode atualizar os arquivos e enviar de novo. Vale o último envio.</p>` : ''}
     </form>
   </section>
 
